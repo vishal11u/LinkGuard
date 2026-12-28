@@ -1,12 +1,38 @@
+import { auth } from '../firebase/config';
 import { AiMessageScanResult, AiSiteBrief } from '../types/ai';
 import { RiskAssessment } from '../types/linkguard';
 
 function getApiBase(): string {
-  // In the web workbench preview, relative /api/* hits server.ts directly.
-  if (typeof window !== 'undefined' && (window.location.protocol === 'http:' || window.location.protocol === 'https:')) {
-    return '';
+  const configured =
+    typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL
+      ? String(import.meta.env.VITE_API_BASE_URL).replace(/\/+$/, '')
+      : '';
+  if (configured) return configured;
+
+  if (typeof window !== 'undefined') {
+    if (window.location.protocol === 'chrome-extension:') {
+      throw new Error(
+        'AI analysis requires the LinkGuard web server. Open the LinkGuard web app or configure VITE_API_BASE_URL.'
+      );
+    }
+    if (window.location.protocol === 'http:' || window.location.protocol === 'https:') {
+      return '';
+    }
   }
   return '';
+}
+
+async function buildAiHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  try {
+    const token = await auth.currentUser?.getIdToken();
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+  } catch {
+    // proceed as guest if token retrieval fails
+  }
+  return headers;
 }
 
 export function buildScanContextText(assessment: RiskAssessment): string {
@@ -25,9 +51,12 @@ export function buildScanContextText(assessment: RiskAssessment): string {
 }
 
 export async function requestAiSiteBrief(assessment: RiskAssessment): Promise<AiSiteBrief> {
-  const res = await fetch(`${getApiBase()}/api/ai/explain-site`, {
+  const base = getApiBase();
+  const headers = await buildAiHeaders();
+  const res = await fetch(`${base}/api/ai/explain-site`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
+    credentials: 'same-origin',
     body: JSON.stringify({
       url: assessment.url,
       rootDomain: assessment.rootDomain,
@@ -50,9 +79,12 @@ export async function requestAiSiteBrief(assessment: RiskAssessment): Promise<Ai
 }
 
 export async function requestAiMessageScan(message: string): Promise<AiMessageScanResult> {
-  const res = await fetch(`${getApiBase()}/api/ai/scan-message`, {
+  const base = getApiBase();
+  const headers = await buildAiHeaders();
+  const res = await fetch(`${base}/api/ai/scan-message`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
+    credentials: 'same-origin',
     body: JSON.stringify({ message }),
   });
 
@@ -68,9 +100,12 @@ export async function streamAiAdvisorAnswer(
   assessment: RiskAssessment | null,
   onDelta: (chunk: string) => void
 ): Promise<void> {
-  const res = await fetch(`${getApiBase()}/api/ai/ask`, {
+  const base = getApiBase();
+  const headers = await buildAiHeaders();
+  const res = await fetch(`${base}/api/ai/ask`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
+    credentials: 'same-origin',
     body: JSON.stringify({
       question,
       context: assessment ? buildScanContextText(assessment) : '',

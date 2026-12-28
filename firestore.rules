@@ -42,7 +42,24 @@ service cloud.firestore {
     }
 
     function isBoundedStringList(arr, maxLen) {
-      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+      return arr is list &&
+        arr.size() <= maxLen &&
+        (
+          arr.size() == 0 ||
+          arr.join('\n').size() <= 2000
+        );
+    }
+
+    function isValidDomainRuleList(arr, maxLen) {
+      return arr is list &&
+        arr.size() <= maxLen &&
+        (
+          arr.size() == 0 ||
+          (
+            arr.join(',').size() <= 6050 &&
+            arr.join(',').matches('^[a-z0-9.*-]{2,120}(,[a-z0-9.*-]{2,120})*$')
+          )
+        );
     }
 
     // ─── Entity Validation Blueprints (No existing() or diff() inside!) ───────
@@ -125,8 +142,8 @@ service cloud.firestore {
         data.neutralizeClickjack is bool &&
         data.notificationsEnabled is bool &&
         data.autoBlockHighRisk is bool &&
-        isBoundedStringList(data.allowList, 50) &&
-        isBoundedStringList(data.blockList, 50) &&
+        isValidDomainRuleList(data.allowList, 50) &&
+        isValidDomainRuleList(data.blockList, 50) &&
         isValidActiveFilters(data.activeFilters) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;

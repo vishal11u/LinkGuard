@@ -116,6 +116,18 @@ function clampStrList(list: string[], maxItems: number, maxItemLen: number): str
     .slice(0, maxItems);
 }
 
+function clampDomainRuleList(list: string[], maxItems = 50): string[] {
+  const re = /^[a-z0-9.*-]{2,120}$/;
+  return Array.from(
+    new Set(
+      list
+        .filter((item): item is string => typeof item === 'string')
+        .map((item) => item.trim().toLowerCase())
+        .filter((item) => re.test(item))
+    )
+  ).slice(0, maxItems);
+}
+
 function makeDocId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 8);
   return `${prefix}_${Date.now()}_${rand}`;
@@ -175,8 +187,8 @@ export async function loadOrCreateUserProfile(
     neutralizeClickjack: Boolean(localSettings.neutralizeClickjack),
     notificationsEnabled: Boolean(localSettings.notificationsEnabled),
     autoBlockHighRisk: Boolean(localSettings.autoBlockHighRisk),
-    allowList: clampStrList(localSettings.allowList, 50, 120),
-    blockList: clampStrList(localSettings.blockList, 50, 120),
+    allowList: clampDomainRuleList(localSettings.allowList, 50),
+    blockList: clampDomainRuleList(localSettings.blockList, 50),
     activeFilters: {
       heatmapRiskOnly: Boolean(localFilters.heatmapRiskOnly),
       historyLevel: localFilters.historyLevel,
@@ -226,8 +238,8 @@ export async function saveUserLists(
   const path = `users/${uid}`;
   try {
     await updateDoc(doc(db, 'users', uid), {
-      allowList: clampStrList(allowList, 50, 120),
-      blockList: clampStrList(blockList, 50, 120),
+      allowList: clampDomainRuleList(allowList, 50),
+      blockList: clampDomainRuleList(blockList, 50),
       updatedAt: serverTimestamp(),
     });
   } catch (error) {

@@ -23,10 +23,68 @@ import {
 } from '../types/linkguard';
 
 const TAB_STATE_PREFIX = 'lg_tab_';
+const TAB_EVENTS_PREFIX = 'lg_tab_ev_';
+const TAB_PAGE_PREFIX = 'lg_tab_pg_';
+const TAB_RDAP_PREFIX = 'lg_tab_rd_';
 const tabStates = new Map<number, TabSecurityState>();
 const tabPageReports = new Map<number, PageScanReport>();
 const tabRdap = new Map<number, RdapInfo>();
 const tabEvents = new Map<number, RuntimeEvent[]>();
+
+function getSessionStore(): chrome.storage.StorageArea | null {
+  if (typeof chrome === 'undefined' || !chrome.storage) return null;
+  return chrome.storage.session ?? chrome.storage.local ?? null;
+}
+
+async function readSessionValue<T>(key: string): Promise<T | undefined> {
+  const store = getSessionStore();
+  if (!store) return undefined;
+  try {
+    const res = await store.get(key);
+    return res[key] as T | undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function writeSessionValue(key: string, value: unknown): Promise<void> {
+  const store = getSessionStore();
+  if (!store) return;
+  try {
+    await store.set({ [key]: value });
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+async function removeSessionKeys(keys: string[]): Promise<void> {
+  const store = getSessionStore();
+  if (!store) return;
+  try {
+    await store.remove(keys);
+  } catch {
+    // ignore removal errors
+  }
+}
+
+async function hydrateTabMemory(tabId: number): Promise<void> {
+  if (!tabStates.has(tabId)) {
+    const saved = await readSessionValue<TabSecurityState>(`${TAB_STATE_PREFIX}${tabId}`);
+    if (saved) tabStates.set(tabId, saved);
+  }
+  if (!tabEvents.has(tabId)) {
+    const saved = await readSessionValue<RuntimeEvent[]>(`${TAB_EVENTS_PREFIX}${tabId}`);
+    if (saved) tabEvents.set(tabId, saved);
+  }
+  if (!tabPageReports.has(tabId)) {
+    const saved = await readSessionValue<PageScanReport>(`${TAB_PAGE_PREFIX}${tabId}`);
+    if (saved) tabPageReports.set(tabId, saved);
+  }
+  if (!tabRdap.has(tabId)) {
+    const saved = await readSessionValue<RdapInfo>(`${TAB_RDAP_PREFIX}${tabId}`);
+    if (saved) tabRdap.set(tabId, saved);
+  }
+}
 
 function isWebUrl(url?: string): url is string {
   return Boolean(url && (url.startsWith('http://') || url.startsWith('https://')));
@@ -34,11 +92,7 @@ function isWebUrl(url?: string): url is string {
 
 async function persistTabState(state: TabSecurityState): Promise<void> {
   tabStates.set(state.tabId, state);
-  try {
-    await chrome.storage.local.set({ [`${TAB_STATE_PREFIX}${state.tabId}`]: state });
-  } catch {
-    // ignore storage limits
-  }
+  await writeSessionValue(`${TAB_STATE_PREFIX}${state.tabId}`, state);
 }
 
 async function updateBadge(tabId: number, assessment: RiskAssessment | null, enabled: boolean): Promise<void> {
@@ -75,28 +129,65 @@ async function updateBadge(tabId: number, assessment: RiskAssessment | null, ena
   });
 }
 
+function escapeRegexForDnr(text: string): string {
+  return text.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function buildDnrCondition(pattern: string): chrome.declarativeNetRequest.Rule['condition'] | null {
+  const clean = normalizeDomainEntry(pattern);
+  if (!clean) return null;
+
+  // Exact domain rule
+  if (!clean.includes('*')) {
+    return {
+      urlFilter: `||${clean}^`,
+      resourceTypes: ['main_frame'],
+    };
+  }
+
+  // Leading subdomain wildcard "*.example.com" matches both apex & subdomains in DNR || syntax
+  if (clean.startsWith('*.')) {
+    const suffix = clean.slice(2);
+    if (suffix && !suffix.includes('*')) {
+      return {
+        urlFilter: `||${suffix}^`,
+        resourceTypes: ['main_frame'],
+      };
+    }
+  }
+
+  // General wildcard pattern (e.g., login-*.xyz, *bank*.top) translated to DNR regexFilter
+  const hostPattern = escapeRegexForDnr(clean).replace(/\*/g, '[a-z0-9.-]*');
+  return {
+    regexFilter: `^https?://([^/]*\\.)?${hostPattern}([:/?#]|$)`,
+    isUrlFilterCaseSensitive: false,
+    resourceTypes: ['main_frame'],
+  };
+}
+
 async function syncBlockListRules(blockList: string[]): Promise<void> {
   if (!chrome.declarativeNetRequest?.updateDynamicRules) return;
   try {
     const existing = await chrome.declarativeNetRequest.getDynamicRules();
     const removeRuleIds = existing.map((r) => r.id);
-    const addRules = blockList
-      .map(normalizeDomainEntry)
-      .filter(Boolean)
-      .map((domain, idx) => ({
-        id: 1000 + idx,
+    const addRules: chrome.declarativeNetRequest.Rule[] = [];
+
+    blockList.slice(0, 50).forEach((entry) => {
+      const normalized = normalizeDomainEntry(entry);
+      const condition = buildDnrCondition(normalized);
+      if (!normalized || !condition) return;
+      addRules.push({
+        id: 1000 + addRules.length,
         priority: 1,
         action: {
           type: 'redirect' as const,
           redirect: {
-            extensionPath: `/src/warning/warning.html?domain=${encodeURIComponent(domain)}&reason=blocklist`,
+            extensionPath: `/src/warning/warning.html?domain=${encodeURIComponent(normalized)}&reason=blocklist`,
           },
         },
-        condition: {
-          urlFilter: `||${domain}^`,
-          resourceTypes: ['main_frame'],
-        },
-      }));
+        condition,
+      });
+    });
 
     await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds, addRules });
   } catch {
@@ -144,6 +235,7 @@ function appendTabEvent(tabId: number, event: RuntimeEvent): RuntimeEvent[] {
   const current = tabEvents.get(tabId) ?? [];
   const next = [event, ...current].slice(0, 30);
   tabEvents.set(tabId, next);
+  void writeSessionValue(`${TAB_EVENTS_PREFIX}${tabId}`, next);
   return next;
 }
 
@@ -152,6 +244,7 @@ async function recomputeTab(
   url: string,
   options?: { triggerRdap?: boolean; triggerWarning?: boolean; forceRefresh?: boolean }
 ): Promise<TabSecurityState> {
+  await hydrateTabMemory(tabId);
   const settings = await getSettings();
   const baseAssessment = evaluateRisk({
     url,
@@ -230,6 +323,7 @@ async function recomputeTab(
     const rootDomain = assessment.rootDomain;
     fetchRdapDomainAge(rootDomain).then(async (rdap) => {
       tabRdap.set(tabId, rdap);
+      await writeSessionValue(`${TAB_RDAP_PREFIX}${tabId}`, rdap);
       if (rdap.status === 'ok' && typeof rdap.ageDays === 'number' && rdap.ageDays < 30) {
         appendTabEvent(tabId, {
           id: `rdap-${Date.now()}`,
@@ -260,6 +354,11 @@ chrome.webNavigation.onBeforeNavigate.addListener(
     tabPageReports.delete(details.tabId);
     tabRdap.delete(details.tabId);
     tabEvents.set(details.tabId, []);
+    await removeSessionKeys([
+      `${TAB_PAGE_PREFIX}${details.tabId}`,
+      `${TAB_RDAP_PREFIX}${details.tabId}`,
+      `${TAB_EVENTS_PREFIX}${details.tabId}`,
+    ]);
     await recomputeTab(details.tabId, details.url, { triggerRdap: true });
   },
   { url: [{ schemes: ['http', 'https'] }] }
@@ -288,6 +387,12 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   tabPageReports.delete(tabId);
   tabRdap.delete(tabId);
   tabEvents.delete(tabId);
+  void removeSessionKeys([
+    `${TAB_STATE_PREFIX}${tabId}`,
+    `${TAB_EVENTS_PREFIX}${tabId}`,
+    `${TAB_PAGE_PREFIX}${tabId}`,
+    `${TAB_RDAP_PREFIX}${tabId}`,
+  ]);
   chrome.storage.local.remove(`${TAB_STATE_PREFIX}${tabId}`).catch(() => {});
 });
 
@@ -350,6 +455,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           sendResponse({ state: null, settings, isInternalPage: true });
           return;
         }
+        await hydrateTabMemory(activeTab.id);
         let state = tabStates.get(activeTab.id);
         if (!state || state.url !== activeTab.url) {
           state = await recomputeTab(activeTab.id, activeTab.url, { triggerRdap: true });
@@ -365,9 +471,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           sendResponse({ ok: false });
           return;
         }
+        await hydrateTabMemory(tabId);
         const report = message.report as PageScanReport;
         const prev = tabPageReports.get(tabId);
         tabPageReports.set(tabId, report);
+        void writeSessionValue(`${TAB_PAGE_PREFIX}${tabId}`, report);
 
         if (report.clickjackOverlays.length > 0 && (!prev || prev.clickjackOverlays.length === 0)) {
           const settings = await getSettings();

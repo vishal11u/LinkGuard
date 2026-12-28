@@ -536,10 +536,10 @@ export function evaluateRisk(input: EvaluateInput): RiskAssessment {
       id: 'url-risky-tld',
       layer: 1,
       category: 'url',
-      title: `Frequently abused domain extension (.${domainInfo.tld})`,
-      detail: `The .${domainInfo.tld} TLD appears disproportionately in phishing campaigns and piracy traps.`,
-      scoreImpact: Math.round(18 * factor),
-      severity: 'warn',
+      title: `Higher-abuse domain extension (.${domainInfo.tld})`,
+      detail: `The .${domainInfo.tld} TLD appears more often in spam and phishing campaigns. Treated as a soft hint unless combined with other signals.`,
+      scoreImpact: Math.round(10 * factor),
+      severity: 'info',
       timestamp: now,
       evidence: `.${domainInfo.tld}`,
     });
@@ -660,14 +660,24 @@ export function evaluateRisk(input: EvaluateInput): RiskAssessment {
     }
 
     if (page.scarewareMatches.length > 0) {
+      const strongLure = page.scarewareMatches.some((p) =>
+        /pc is infected|computer is infected|virus detected|windows defender alert|press win \+ r|install codec to play|wallet is compromised/i.test(
+          p
+        )
+      );
+      const isHigh = page.scarewareMatches.length >= 2 || strongLure;
       signals.push({
         id: 'trap-scareware',
         layer: 2,
         category: 'trap',
-        title: 'Scareware or urgent lure language detected',
-        detail: `Matched pressure phrases: ${page.scarewareMatches.slice(0, 3).map((m) => `"${m}"`).join(', ')}.`,
-        scoreImpact: Math.round(Math.min(36, 18 + page.scarewareMatches.length * 8) * factor),
-        severity: page.scarewareMatches.length >= 2 ? 'high' : 'warn',
+        title: isHigh
+          ? 'Scareware or urgent lure language detected'
+          : 'Potentially urgent account phrase found',
+        detail: `Matched phrase${page.scarewareMatches.length === 1 ? '' : 's'}: ${page.scarewareMatches.slice(0, 3).map((m) => `"${m}"`).join(', ')}.`,
+        scoreImpact: Math.round(
+          (isHigh ? Math.min(36, 18 + page.scarewareMatches.length * 8) : 12) * factor
+        ),
+        severity: isHigh ? 'high' : 'warn',
         timestamp: page.scannedAt,
         evidence: page.scarewareMatches.slice(0, 3).join(', '),
       });
@@ -803,25 +813,59 @@ export function evaluateRisk(input: EvaluateInput): RiskAssessment {
       evidence: matchedBlockRule,
     });
   } else if (isAllowListed && matchedAllowRule) {
-    score = 0;
+    // Allowlist silences heuristic/reputation noise, NOT active high-confidence threats
+    const CRITICAL_IDS = new Set([
+      'form-cross-domain',
+      'runtime-double-ext',
+      'runtime-clipboard',
+      'vt-malicious',
+    ]);
+    const criticalActiveSignals = signals.filter(
+      (s) => CRITICAL_IDS.has(s.id) && s.severity === 'high'
+    );
     overrideStatus = 'allowlisted';
-    signals.unshift({
-      id: 'override-allowed',
-      layer: 1,
-      category: 'url',
-      title: matchedAllowRule.includes('*')
-        ? `Trusted by wildcard rule "${matchedAllowRule}"`
-        : 'Trusted in your personal Allow List',
-      detail: `${domainInfo.decodedHostname} matched rule "${matchedAllowRule}" in your Allow List. Alerts are muted.`,
-      scoreImpact: 0,
-      severity: 'info',
-      timestamp: now,
-      evidence: matchedAllowRule,
-    });
+
+    if (criticalActiveSignals.length > 0) {
+      const criticalScore = criticalActiveSignals.reduce((sum, s) => sum + s.scoreImpact, 0);
+      score = Math.max(0, Math.min(100, Math.round(criticalScore)));
+      signals.unshift({
+        id: 'override-allowed',
+        layer: 1,
+        category: 'url',
+        title: `Allow List "${matchedAllowRule}" matched — critical alert kept`,
+        detail: `${domainInfo.decodedHostname} is on your Allow List, so heuristic warnings are muted, but ${criticalActiveSignals.length} critical active threat signal${criticalActiveSignals.length === 1 ? ' remains' : 's remain'} visible.`,
+        scoreImpact: 0,
+        severity: 'warn',
+        timestamp: now,
+        evidence: matchedAllowRule,
+      });
+    } else {
+      score = 0;
+      signals.unshift({
+        id: 'override-allowed',
+        layer: 1,
+        category: 'url',
+        title: matchedAllowRule.includes('*')
+          ? `Trusted by wildcard rule "${matchedAllowRule}"`
+          : 'Trusted in your personal Allow List',
+        detail: `${domainInfo.decodedHostname} matched rule "${matchedAllowRule}" in your Allow List. Heuristic alerts are muted (active hijack & malware checks stay on).`,
+        scoreImpact: 0,
+        severity: 'info',
+        timestamp: now,
+        evidence: matchedAllowRule,
+      });
+    }
   }
 
   const level = getRiskLevel(score);
-  const label = isAllowListed ? 'Trusted by You' : isBlockListed ? 'Blocked by You' : getRiskLabel(level);
+  const label =
+    isAllowListed && score < 30
+      ? 'Trusted by You'
+      : isAllowListed
+      ? 'Trusted Host · Active Threat'
+      : isBlockListed
+      ? 'Blocked by You'
+      : getRiskLabel(level);
 
   // Build 5 structured check cards
   const urlSignals = signals.filter((s) => s.category === 'url' && s.id !== 'override-allowed');

@@ -41,6 +41,7 @@ declare namespace chrome {
       remove(keys: string | string[]): Promise<void>;
     }
     const local: StorageArea;
+    const session: StorageArea | undefined;
     const onChanged: {
       addListener(
         callback: (
@@ -163,6 +164,8 @@ declare namespace chrome {
       };
       condition: {
         urlFilter?: string;
+        regexFilter?: string;
+        isUrlFilterCaseSensitive?: boolean;
         resourceTypes?: string[];
       };
     }

@@ -21,11 +21,28 @@ function isSafeHttpUrl(url: string): boolean {
   }
 }
 
+const LEGIT_UI_HINT_RE =
+  /\b(cookie|consent|gdpr|privacy|onetrust|cmp|banner|modal|dialog|drawer|popover|tooltip|toast|player|video|controls|overlay-ui|menu|dropdown)\b/i;
+
+function isLikelyLegitimateUi(el: HTMLElement): boolean {
+  const role = (el.getAttribute('role') || '').toLowerCase();
+  if (role === 'dialog' || role === 'alertdialog' || role === 'menu' || role === 'tooltip' || role === 'status') {
+    return true;
+  }
+  if (el.getAttribute('aria-modal') === 'true') return true;
+  if (el.tagName === 'DIALOG' || el.tagName === 'VIDEO') return true;
+  if (el.querySelector('video, [role="dialog"], [aria-modal="true"]')) return true;
+
+  const marker = `${el.id} ${typeof el.className === 'string' ? el.className : ''}`;
+  if (LEGIT_UI_HINT_RE.test(marker)) return true;
+  return false;
+}
+
 function scanClickjackOverlays(shouldNeutralize: boolean): PageScanReport['clickjackOverlays'] {
   const results: PageScanReport['clickjackOverlays'] = [];
   const vw = Math.max(window.innerWidth, 1);
   const vh = Math.max(window.innerHeight, 1);
-  const candidates = document.querySelectorAll<HTMLElement>('div, a, section, iframe, span');
+  const candidates = document.querySelectorAll<HTMLElement>('div, a, section, iframe');
 
   candidates.forEach((el) => {
     if (el.id === 'linkguard-modal-host' || el.id === 'linkguard-toast-host') return;
@@ -39,19 +56,31 @@ function scanClickjackOverlays(shouldNeutralize: boolean): PageScanReport['click
     if (style.display === 'none' || style.visibility === 'hidden' || style.pointerEvents === 'none') return;
 
     const zIndex = parseInt(style.zIndex || '0', 10);
-    if (Number.isNaN(zIndex) || zIndex < 100) return;
+    if (Number.isNaN(zIndex) || zIndex < 500) return;
+
+    if (isLikelyLegitimateUi(el)) return;
 
     const opacity = parseFloat(style.opacity || '1');
     const bgTransparent =
       style.backgroundColor === 'rgba(0, 0, 0, 0)' || style.backgroundColor === 'transparent';
-    const hasInvisibleFill = opacity <= 0.12 || (bgTransparent && (el.innerText || '').trim().length === 0 && el.children.length === 0);
-    if (!hasInvisibleFill) return;
+    const textLen = (el.innerText || '').trim().length;
+    const isNearlyInvisible = !Number.isNaN(opacity) && opacity <= 0.12;
+    const isEmptyTransparentCover = bgTransparent && textLen === 0 && el.children.length === 0;
+    const isSingleLinkCover =
+      bgTransparent &&
+      textLen <= 4 &&
+      (el.tagName === 'A' || (el.children.length === 1 && el.firstElementChild?.tagName === 'A'));
+
+    if (!isNearlyInvisible && !isEmptyTransparentCover && !isSingleLinkCover) return;
+
+    // Never hide containers displaying substantial visible UI content at normal opacity
+    if (!isNearlyInvisible && textLen > 20) return;
 
     const rect = el.getBoundingClientRect();
     const widthPct = (rect.width / vw) * 100;
     const heightPct = (rect.height / vh) * 100;
 
-    if (widthPct >= 35 && heightPct >= 25) {
+    if (widthPct >= 50 && heightPct >= 40) {
       let neutralized = false;
       if (shouldNeutralize) {
         el.style.pointerEvents = 'none';
@@ -165,8 +194,11 @@ function sendPageScan(): void {
 }
 
 function scheduleRescan(): void {
-  if (scanTimer) clearTimeout(scanTimer);
-  scanTimer = setTimeout(sendPageScan, 900);
+  if (scanTimer) return;
+  scanTimer = setTimeout(() => {
+    scanTimer = null;
+    sendPageScan();
+  }, 1500);
 }
 
 function showToast(title: string, detail: string, severity: 'info' | 'warn' | 'high'): void {
@@ -411,8 +443,15 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 // Initial scan & live DOM MutationObserver
 sendPageScan();
 
-const observer = new MutationObserver(() => {
-  scheduleRescan();
+const observer = new MutationObserver((mutations) => {
+  const relevant = mutations.some((m) => {
+    const target = m.target as HTMLElement | null;
+    if (target?.id === 'linkguard-modal-host' || target?.id === 'linkguard-toast-host') {
+      return false;
+    }
+    return true;
+  });
+  if (relevant) scheduleRescan();
 });
 
 if (document.body) {
@@ -420,6 +459,6 @@ if (document.body) {
     childList: true,
     subtree: true,
     attributes: true,
-    attributeFilter: ['style', 'class', 'action'],
+    attributeFilter: ['action'],
   });
 }

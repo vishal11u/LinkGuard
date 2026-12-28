@@ -1,5 +1,6 @@
 import 'dotenv/config';
-import express, { Request, Response } from 'express';
+import crypto from 'crypto';
+import express, { NextFunction, Request, Response } from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -10,6 +11,179 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
 const MODEL = 'gemini-helium';
+const FREE_GUEST_AI_LIMIT = 5;
+const RATE_WINDOW_MS = 60_000;
+const GUEST_RATE_LIMIT = 15;
+const AUTH_RATE_LIMIT = 40;
+const TOKEN_CACHE_TTL_MS = 5 * 60_000;
+const GUEST_COOKIE_NAME = 'lg_gid';
+const GUEST_HMAC_SECRET = process.env.GUEST_QUOTA_SECRET || crypto.randomBytes(32).toString('hex');
+
+function loadFirebaseWebApiKey(): string {
+  if (process.env.FIREBASE_WEB_API_KEY?.trim()) return process.env.FIREBASE_WEB_API_KEY.trim();
+  try {
+    const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      return typeof parsed?.apiKey === 'string' ? parsed.apiKey.trim() : '';
+    }
+  } catch {
+    // ignore missing config
+  }
+  return '';
+}
+
+const FIREBASE_WEB_API_KEY = loadFirebaseWebApiKey();
+
+const rateBuckets = new Map<string, number[]>();
+const guestUsageByKey = new Map<string, number>();
+const verifiedTokenCache = new Map<string, { uid: string; expiresAt: number }>();
+
+function sha256(val: string): string {
+  return crypto.createHash('sha256').update(val).digest('hex');
+}
+
+function getClientIp(req: Request): string {
+  const fwd = req.headers['x-forwarded-for'];
+  if (typeof fwd === 'string' && fwd.length > 0) {
+    return fwd.split(',')[0].trim();
+  }
+  return req.socket.remoteAddress || 'unknown';
+}
+
+function parseCookie(header: string | undefined, name: string): string | null {
+  if (!header) return null;
+  const parts = header.split(';');
+  for (const part of parts) {
+    const [k, ...rest] = part.trim().split('=');
+    if (k === name) return decodeURIComponent(rest.join('='));
+  }
+  return null;
+}
+
+function signGuestId(id: string): string {
+  const sig = crypto.createHmac('sha256', GUEST_HMAC_SECRET).update(id).digest('hex').slice(0, 24);
+  return `${id}.${sig}`;
+}
+
+function verifyGuestCookie(raw: string | null): string | null {
+  if (!raw || !raw.includes('.')) return null;
+  const [id, sig] = raw.split('.');
+  if (!id || !sig || id.length < 16 || id.length > 64) return null;
+  const expected = crypto.createHmac('sha256', GUEST_HMAC_SECRET).update(id).digest('hex').slice(0, 24);
+  try {
+    return crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected)) ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+function checkRateLimit(key: string, maxRequests: number): { allowed: boolean; retryAfterSec: number } {
+  const now = Date.now();
+  const hits = (rateBuckets.get(key) ?? []).filter((ts) => now - ts < RATE_WINDOW_MS);
+  if (hits.length >= maxRequests) {
+    const oldest = hits[0] ?? now;
+    const retryAfterSec = Math.max(1, Math.ceil((RATE_WINDOW_MS - (now - oldest)) / 1000));
+    rateBuckets.set(key, hits);
+    return { allowed: false, retryAfterSec };
+  }
+  hits.push(now);
+  rateBuckets.set(key, hits);
+  if (rateBuckets.size > 5000) {
+    for (const [k, arr] of rateBuckets.entries()) {
+      if (arr.length === 0 || now - arr[arr.length - 1] > RATE_WINDOW_MS) {
+        rateBuckets.delete(k);
+      }
+    }
+  }
+  return { allowed: true, retryAfterSec: 0 };
+}
+
+async function verifyFirebaseIdToken(idToken: string): Promise<string | null> {
+  if (!FIREBASE_WEB_API_KEY || !idToken || idToken.length < 40) return null;
+  const cacheKey = sha256(idToken);
+  const cached = verifiedTokenCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) return cached.uid;
+
+  try {
+    const res = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(FIREBASE_WEB_API_KEY)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+      }
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as { users?: Array<{ localId?: string; emailVerified?: boolean }> };
+    const user = data?.users?.[0];
+    if (!user?.localId) return null;
+    if (verifiedTokenCache.size > 2000) {
+      verifiedTokenCache.clear();
+    }
+    verifiedTokenCache.set(cacheKey, { uid: user.localId, expiresAt: Date.now() + TOKEN_CACHE_TTL_MS });
+    return user.localId;
+  } catch {
+    return null;
+  }
+}
+
+async function aiGuardMiddleware(req: Request, res: Response, next: NextFunction): Promise<void> {
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const token = authHeader.slice(7).trim();
+    const uid = await verifyFirebaseIdToken(token);
+    if (!uid) {
+      res.status(401).json({ error: 'Your session expired. Please sign in again to use AI tools.' });
+      return;
+    }
+    const rl = checkRateLimit(`uid:${uid}`, AUTH_RATE_LIMIT);
+    if (!rl.allowed) {
+      res.setHeader('Retry-After', String(rl.retryAfterSec));
+      res.status(429).json({ error: `Rate limit reached. Try again in ${rl.retryAfterSec}s.` });
+      return;
+    }
+    next();
+    return;
+  }
+
+  // Guest path: rate-limit + enforce 5 free server-side AI checks across IP and signed cookie
+  const ipHash = sha256(getClientIp(req)).slice(0, 24);
+  const rl = checkRateLimit(`ip:${ipHash}`, GUEST_RATE_LIMIT);
+  if (!rl.allowed) {
+    res.setHeader('Retry-After', String(rl.retryAfterSec));
+    res.status(429).json({ error: `Too many requests. Please wait ${rl.retryAfterSec}s and try again.` });
+    return;
+  }
+
+  let guestId = verifyGuestCookie(parseCookie(req.headers.cookie, GUEST_COOKIE_NAME));
+  if (!guestId) {
+    guestId = crypto.randomBytes(16).toString('hex');
+    const isSecure = req.secure || req.headers['x-forwarded-proto'] === 'https';
+    res.setHeader(
+      'Set-Cookie',
+      `${GUEST_COOKIE_NAME}=${encodeURIComponent(signGuestId(guestId))}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${60 * 60 * 24 * 30}${isSecure ? '; Secure' : ''}`
+    );
+  }
+
+  const ipKey = `ip:${ipHash}`;
+  const cookieKey = `ck:${guestId}`;
+  const used = Math.max(guestUsageByKey.get(ipKey) ?? 0, guestUsageByKey.get(cookieKey) ?? 0);
+
+  if (used >= FREE_GUEST_AI_LIMIT) {
+    res.status(402).json({
+      error: `Free guest limit reached (${FREE_GUEST_AI_LIMIT}/${FREE_GUEST_AI_LIMIT}). Sign in with Google for unlimited AI analysis.`,
+      code: 'GUEST_QUOTA_EXCEEDED',
+    });
+    return;
+  }
+
+  const nextUsed = used + 1;
+  guestUsageByKey.set(ipKey, nextUsed);
+  guestUsageByKey.set(cookieKey, nextUsed);
+  res.setHeader('X-LinkGuard-Guest-Remaining', String(Math.max(0, FREE_GUEST_AI_LIMIT - nextUsed)));
+  next();
+}
 
 const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
@@ -26,14 +200,48 @@ function clampString(value: unknown, maxLen: number): string {
 }
 
 function extractErrorMessage(err: unknown): { status: number; message: string } {
-  const raw = err as { status?: number; message?: string };
-  const status = typeof raw?.status === 'number' && raw.status >= 400 && raw.status < 600 ? raw.status : 500;
+  const raw = err as { status?: number; statusCode?: number; message?: string; body?: string; name?: string };
+  const rawStatus =
+    typeof raw?.status === 'number'
+      ? raw.status
+      : typeof raw?.statusCode === 'number'
+      ? raw.statusCode
+      : 500;
+  const status = rawStatus >= 400 && rawStatus < 600 ? rawStatus : 500;
   const msg = raw?.message || 'AI analysis failed. Please try again.';
-  if (status === 403 || msg.includes('PERMISSION_DENIED') || msg.includes('API_KEY_INVALID')) {
+  const body = typeof raw?.body === 'string' ? raw.body : '';
+  const combined = `${msg} ${body}`;
+
+  if (
+    status === 401 ||
+    raw?.name === 'AuthenticationError' ||
+    combined.includes('UNAUTHENTICATED') ||
+    combined.includes('ACCOUNT_STATE_INVALID')
+  ) {
+    if (combined.includes('ACCOUNT_STATE_INVALID') || combined.includes('deleted or disabled')) {
+      return {
+        status: 401,
+        message:
+          'The Gemini API key’s service account is disabled or deleted. Select a new active key in Settings > Secrets.',
+      };
+    }
+    return {
+      status: 401,
+      message: 'Authentication failed. Check or replace your Gemini API key in Settings > Secrets.',
+    };
+  }
+  if (
+    status === 403 ||
+    combined.includes('PERMISSION_DENIED') ||
+    combined.includes('API_KEY_INVALID')
+  ) {
     return { status: 403, message: 'Check your Gemini API key in Settings > Secrets.' };
   }
-  if (status === 429 || msg.includes('RESOURCE_EXHAUSTED')) {
+  if (status === 429 || combined.includes('RESOURCE_EXHAUSTED')) {
     return { status: 429, message: 'AI rate limit reached. Wait a moment and try again.' };
+  }
+  if (msg.includes('httpMeta')) {
+    return { status, message: 'AI request failed. Please try again or check Settings > Secrets.' };
   }
   return { status, message: msg.slice(0, 220) };
 }
@@ -47,8 +255,32 @@ async function startServer() {
     res.json({ ok: true, aiConfigured: hasApiKey() });
   });
 
+  // Guest AI quota status endpoint (does not consume quota)
+  app.get('/api/ai/quota', async (req: Request, res: Response) => {
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      const uid = await verifyFirebaseIdToken(authHeader.slice(7).trim());
+      if (uid) {
+        res.json({ signedIn: true, limit: FREE_GUEST_AI_LIMIT, used: 0, remaining: null });
+        return;
+      }
+    }
+    const ipHash = sha256(getClientIp(req)).slice(0, 24);
+    const guestId = verifyGuestCookie(parseCookie(req.headers.cookie, GUEST_COOKIE_NAME));
+    const used = Math.max(
+      guestUsageByKey.get(`ip:${ipHash}`) ?? 0,
+      guestId ? guestUsageByKey.get(`ck:${guestId}`) ?? 0 : 0
+    );
+    res.json({
+      signedIn: false,
+      limit: FREE_GUEST_AI_LIMIT,
+      used,
+      remaining: Math.max(0, FREE_GUEST_AI_LIMIT - used),
+    });
+  });
+
   // 1. AI Site Security Brief (Structured JSON)
-  app.post('/api/ai/explain-site', async (req: Request, res: Response) => {
+  app.post('/api/ai/explain-site', aiGuardMiddleware, async (req: Request, res: Response) => {
     if (!hasApiKey()) {
       res.status(503).json({ error: 'Gemini AI is not configured. Check Settings > Secrets.' });
       return;
@@ -155,7 +387,7 @@ async function startServer() {
   });
 
   // 2. AI Scam / Phishing Message Scanner (Structured JSON)
-  app.post('/api/ai/scan-message', async (req: Request, res: Response) => {
+  app.post('/api/ai/scan-message', aiGuardMiddleware, async (req: Request, res: Response) => {
     if (!hasApiKey()) {
       res.status(503).json({ error: 'Gemini AI is not configured. Check Settings > Secrets.' });
       return;
@@ -227,7 +459,7 @@ async function startServer() {
   });
 
   // 3. Streaming AI Safety Advisor (SSE)
-  app.post('/api/ai/ask', async (req: Request, res: Response) => {
+  app.post('/api/ai/ask', aiGuardMiddleware, async (req: Request, res: Response) => {
     if (!hasApiKey()) {
       res.status(503).json({ error: 'Gemini AI is not configured. Check Settings > Secrets.' });
       return;

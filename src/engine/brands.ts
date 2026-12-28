@@ -35,7 +35,7 @@ export const TARGET_BRANDS: BrandEntry[] = [
   },
   {
     name: 'Microsoft',
-    keywords: ['microsoft', 'office365', 'outlook', 'onedrive', 'sharepoint', 'live'],
+    keywords: ['microsoft', 'office365', 'outlook', 'onedrive', 'sharepoint'],
     officialDomains: ['microsoft.com', 'live.com', 'outlook.com', 'office.com', 'microsoftonline.com', 'azure.com'],
   },
   {
@@ -50,12 +50,12 @@ export const TARGET_BRANDS: BrandEntry[] = [
   },
   {
     name: 'Meta / Facebook',
-    keywords: ['facebook', 'meta', 'messenger'],
+    keywords: ['facebook', 'messenger'],
     officialDomains: ['facebook.com', 'fb.com', 'meta.com', 'messenger.com'],
   },
   {
     name: 'Instagram',
-    keywords: ['instagram', 'insta'],
+    keywords: ['instagram'],
     officialDomains: ['instagram.com'],
   },
   {
@@ -80,7 +80,7 @@ export const TARGET_BRANDS: BrandEntry[] = [
   },
   {
     name: 'Citibank',
-    keywords: ['citibank', 'citi'],
+    keywords: ['citibank'],
     officialDomains: ['citi.com', 'citibank.com'],
   },
   {
@@ -643,12 +643,17 @@ export function checkBrandImpersonation(
     'recover',
   ];
   const combinedHost = `${skeletonSub}.${skeletonSld}`;
+
   for (const brand of TARGET_BRANDS) {
     if (isOfficialBrandDomain(rootDomain, brand)) continue;
     for (const kw of brand.keywords) {
-      if (kw.length < 4) continue;
-      if (skeletonSld.includes(kw)) {
-        const foundLure = lureWords.find((w) => combinedHost.includes(w));
+      if (kw.length < 5) continue;
+      const foundLure = lureWords.find((w) => combinedHost.includes(w));
+      const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const tokenInSld = new RegExp(`(^|[^a-z0-9])${escaped}([^a-z0-9]|$)`, 'i').test(skeletonSld);
+      const tokenInSub = new RegExp(`(^|[^a-z0-9])${escaped}([^a-z0-9]|$)`, 'i').test(skeletonSub);
+
+      if (tokenInSld || (foundLure && skeletonSld.includes(kw))) {
         return {
           matchedBrand: brand.name,
           matchType: 'combosquat',
@@ -657,15 +662,12 @@ export function checkBrandImpersonation(
             : `Contains "${brand.name}" inside an unofficial root domain "${rootDomain}".`,
         };
       }
-      if (skeletonSub.includes(kw)) {
-        const foundLure = lureWords.find((w) => combinedHost.includes(w));
-        if (foundLure) {
-          return {
-            matchedBrand: brand.name,
-            matchType: 'subdomain_spoof',
-            explanation: `Places "${brand.name}" and "${foundLure}" in the subdomain to disguise "${rootDomain}".`,
-          };
-        }
+      if ((tokenInSub || skeletonSub.includes(kw)) && foundLure) {
+        return {
+          matchedBrand: brand.name,
+          matchType: 'subdomain_spoof',
+          explanation: `Places "${brand.name}" and "${foundLure}" in the subdomain to disguise "${rootDomain}".`,
+        };
       }
     }
   }
@@ -684,8 +686,13 @@ export function findBrandInTitle(title: string, rootDomain: string): BrandEntry 
 
   for (const brand of TARGET_BRANDS) {
     if (isOfficialBrandDomain(rootDomain, brand)) continue;
-    const hit = brand.keywords.some((kw) => kw.length >= 4 && lower.includes(kw));
-    if (hit || lower.includes(brand.name.toLowerCase())) {
+    const hit = brand.keywords.some((kw) => {
+      if (kw.length < 5) return false;
+      const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp(`\\b${escaped}\\b`, 'i').test(lower);
+    });
+    const brandNameEscaped = brand.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (hit || new RegExp(`\\b${brandNameEscaped}\\b`, 'i').test(title)) {
       return brand;
     }
   }

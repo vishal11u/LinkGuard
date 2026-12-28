@@ -8,8 +8,11 @@
   (window as unknown as Record<string, unknown>)[FLAG] = true;
 
   const CHANNEL = '__LINKGUARD_PAGEGUARD__';
-  const PAGE_BOOT_TIME = Date.now();
   let lastUserGestureAt = 0;
+  const lastEmitAt: Record<'notification_prompt' | 'clipboard_hijack', number> = {
+    notification_prompt: 0,
+    clipboard_hijack: 0,
+  };
 
   const recordGesture = () => {
     lastUserGestureAt = Date.now();
@@ -19,6 +22,9 @@
   window.addEventListener('keydown', recordGesture, { capture: true, passive: true });
 
   const emit = (kind: 'notification_prompt' | 'clipboard_hijack', detail: string, evidence?: string) => {
+    const now = Date.now();
+    if (now - lastEmitAt[kind] < 3500) return;
+    lastEmitAt[kind] = now;
     try {
       window.postMessage(
         {
@@ -27,7 +33,7 @@
           detail,
           evidence: evidence ? evidence.slice(0, 140) : undefined,
           url: window.location.href,
-          timestamp: Date.now(),
+          timestamp: now,
         },
         window.location.origin
       );
@@ -52,13 +58,10 @@
     const originalRequest = window.Notification.requestPermission.bind(window.Notification);
     window.Notification.requestPermission = function (...args: unknown[]) {
       const sinceGesture = Date.now() - lastUserGestureAt;
-      const sinceLoad = Date.now() - PAGE_BOOT_TIME;
-      if (sinceGesture > 1500 || sinceLoad < 4000) {
+      if (lastUserGestureAt === 0 || sinceGesture > 1800) {
         emit(
           'notification_prompt',
-          sinceGesture > 1500
-            ? 'Site requested push notification permission without a recent click.'
-            : 'Site triggered an immediate push notification prompt on load.',
+          'Site requested push notification permission without a recent user click.',
           'Notification.requestPermission()'
         );
       }
@@ -80,7 +83,7 @@
           `Detected ${matched.label} written to clipboard.`,
           payload.slice(0, 90)
         );
-      } else if (payload.length > 0 && sinceGesture > 1500) {
+      } else if (payload.length >= 16 && (lastUserGestureAt === 0 || sinceGesture > 3000)) {
         emit(
           'clipboard_hijack',
           'Site attempted to silently overwrite your clipboard without a user action.',

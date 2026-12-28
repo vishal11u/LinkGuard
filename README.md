@@ -46,7 +46,7 @@
 ## How to Use
 
 ### Web Workbench
-1. **Live Popup:** Enter any URL and click **Scan URL**, choose a preset attack scenario, or trigger Layer 2 & 3 traps to see the `380px` extension popup react in real time.
+1. **Live Popup:** Enter any URL and click **Scan URL**, choose a preset attack scenario, or trigger Layer 2 & 3 traps to see the live extension popup react in real time.
 2. **Scam Check:** Select a sample scam message or paste your own text and click **Scan with AI**.
 3. **History:** Sign in with Google to view, search, filter, re-scan, delete, or export your saved scans and activity logs as CSV.
 4. **Warning Page:** Preview the full-page high-risk interstitial with one-click **Ask AI Why**, **Go Back Safely**, and **Trust This Site**.
@@ -117,7 +117,7 @@ src/
     errors.ts                # Structured Firestore error handling
     userStore.ts             # Typed Firestore CRUD & bounded queries
   context/AuthContext.tsx    # Google Sign-In & 5-free-checks guest quota
-  popup/PopupApp.tsx         # 380px extension popup UI
+  popup/PopupApp.tsx         # Extension popup UI
   popup/SettingsPanel.tsx    # Rules, toggles & Allow/Block list editor
   warning/WarningView.tsx    # Full-page high-risk warning interstitial
   components/

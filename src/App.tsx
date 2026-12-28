@@ -1,5 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Link,
+  NavLink,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+} from 'react-router-dom';
+import {
   Bell,
   Check,
   Clipboard,
@@ -45,6 +53,10 @@ import { AuthGateModal } from './components/AuthGateModal';
 import { HistoryLogsView } from './components/HistoryLogsView';
 import { HowToUseView } from './components/HowToUseView';
 import { DomainRulesManager } from './components/DomainRulesManager';
+import { AboutUsView } from './components/AboutUsView';
+import { PrivacyPolicyView } from './components/PrivacyPolicyView';
+import { TermsView } from './components/TermsView';
+import { NotFoundView } from './components/NotFoundView';
 import { useAuth } from './context/AuthContext';
 import {
   ActiveFilters,
@@ -70,7 +82,21 @@ import {
 
 type ActiveTab = 'popup' | 'scam' | 'rules' | 'history' | 'warning' | 'setup' | 'guide';
 
+const TAB_ROUTES: Record<ActiveTab, string> = {
+  popup: '/',
+  scam: '/scam-check',
+  rules: '/rules',
+  history: '/history',
+  warning: '/warning',
+  setup: '/setup',
+  guide: '/how-to-use',
+};
+
+const WORKBENCH_PATHS = new Set(['/', '/scam-check', '/rules', '/history', '/warning']);
+
 export default function App() {
+  const navigate = useNavigate();
+  const location = useLocation();
   const {
     user,
     authReady,
@@ -81,9 +107,12 @@ export default function App() {
     signOutUser,
   } = useAuth();
 
-  const [activeTab, setActiveTab] = useState<ActiveTab>('popup');
   const [settings, setSettings] = useState<LinkGuardSettings>(DEFAULT_SETTINGS);
   const [darkMode, setDarkMode] = useState(false);
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, [location.pathname]);
 
   const [cloudLoading, setCloudLoading] = useState(false);
   const [cloudScanHistory, setCloudScanHistory] = useState<ScanHistoryRecord[]>([]);
@@ -636,9 +665,10 @@ export default function App() {
   };
 
   const navigateToTab = (tab: ActiveTab) => {
-    setActiveTab(tab);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    navigate(TAB_ROUTES[tab]);
   };
+
+  const showWorkbenchHero = WORKBENCH_PATHS.has(location.pathname);
 
   const badge = !settings.enabled
     ? { text: 'OFF', bg: 'bg-slate-200 text-slate-900 border-slate-400', pixel: '#64748B' }
@@ -653,46 +683,45 @@ export default function App() {
       {/* Top Bar: 3-Zone Contract */}
       <header className="sticky top-0 z-30 bg-white/90 dark:bg-[#0B1120]/90 backdrop-blur-md border-b border-slate-950/15 dark:border-white/15">
         <div className="max-w-[1200px] mx-auto px-6 h-16 flex items-center justify-between gap-8">
-          <a
-            href="#top"
-            onClick={(e) => {
-              e.preventDefault();
-              setActiveTab('popup');
-            }}
+          <Link
+            to="/"
             className="inline-flex items-center gap-2 text-lg font-extrabold tracking-tight text-slate-950 dark:text-white whitespace-nowrap shrink-0"
           >
             <PixelShieldMark size={22} />
             LinkGuard
-          </a>
+          </Link>
 
           <nav className="hidden md:flex items-center gap-6 text-sm font-semibold text-slate-600 dark:text-slate-400">
             {(
               [
-                { id: 'popup', label: 'Live Popup' },
-                { id: 'scam', label: 'Scam Check' },
+                { to: '/', label: 'Live Popup', end: true },
+                { to: '/scam-check', label: 'Scam Check', end: false },
                 {
-                  id: 'rules',
+                  to: '/rules',
                   label:
                     settings.blockList.length + settings.allowList.length > 0
                       ? `Rules (${settings.blockList.length + settings.allowList.length})`
                       : 'Rules',
+                  end: false,
                 },
-                { id: 'history', label: user ? `History (${cloudScanHistory.length})` : 'History' },
-                { id: 'warning', label: 'Warning' },
+                { to: '/history', label: user ? `History (${cloudScanHistory.length})` : 'History', end: false },
+                { to: '/warning', label: 'Warning', end: false },
               ] as const
             ).map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setActiveTab(item.id)}
-                className={`py-1 whitespace-nowrap shrink-0 cursor-pointer border-b-2 transition-colors ${
-                  activeTab === item.id
-                    ? 'border-indigo-600 text-slate-950 dark:text-white dark:border-sky-400'
-                    : 'border-transparent hover:text-slate-950 dark:hover:text-white'
-                }`}
+              <NavLink
+                key={item.to}
+                to={item.to}
+                end={item.end}
+                className={({ isActive }) =>
+                  `py-1 whitespace-nowrap shrink-0 border-b-2 transition-colors ${
+                    isActive
+                      ? 'border-indigo-600 text-slate-950 dark:text-white dark:border-sky-400'
+                      : 'border-transparent hover:text-slate-950 dark:hover:text-white'
+                  }`
+                }
               >
                 {item.label}
-              </button>
+              </NavLink>
             ))}
           </nav>
 
@@ -742,87 +771,94 @@ export default function App() {
         <div className="md:hidden grid grid-cols-5 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1120]">
           {(
             [
-              { id: 'popup', label: 'Popup' },
-              { id: 'scam', label: 'AI' },
-              { id: 'rules', label: 'Rules' },
-              { id: 'history', label: 'Logs' },
-              { id: 'warning', label: 'Alert' },
+              { to: '/', label: 'Popup', end: true },
+              { to: '/scam-check', label: 'AI', end: false },
+              { to: '/rules', label: 'Rules', end: false },
+              { to: '/history', label: 'Logs', end: false },
+              { to: '/warning', label: 'Alert', end: false },
             ] as const
           ).map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setActiveTab(item.id)}
-              className={`py-2.5 font-mono text-[10px] font-bold uppercase cursor-pointer ${
-                activeTab === item.id
-                  ? 'bg-indigo-600 text-white'
-                  : 'text-slate-600 dark:text-slate-400'
-              }`}
+            <NavLink
+              key={item.to}
+              to={item.to}
+              end={item.end}
+              className={({ isActive }) =>
+                `py-2.5 text-center font-mono text-[10px] font-bold uppercase ${
+                  isActive
+                    ? 'bg-indigo-600 text-white'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`
+              }
             >
               {item.label}
-            </button>
+            </NavLink>
           ))}
         </div>
       </header>
 
       <main className="flex-1 max-w-[1200px] w-full mx-auto px-5 sm:px-6 py-7 space-y-6">
-        {/* Fresh 2027 Hero Banner */}
-        <section className="border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] shadow-[6px_6px_0px_#0F172A] dark:shadow-[6px_6px_0px_#6366F1] flex flex-col overflow-hidden">
-          <div className="p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-6 bg-gradient-to-r from-white via-sky-50/40 to-indigo-50/60 dark:from-[#0F172A] dark:via-slate-900 dark:to-indigo-950/35">
-            <div className="space-y-2 max-w-2xl">
-              <div className="flex items-center gap-2 text-xs font-medium text-slate-600 dark:text-slate-400 flex-wrap">
-                <span className="font-semibold text-indigo-600 dark:text-indigo-400 inline-flex items-center gap-1">
-                  <Sparkles className="w-3.5 h-3.5" />
-                  AI-assisted threat protection
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>Manifest V3</span>
-                <span aria-hidden="true">·</span>
-                {user ? (
-                  <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-                    Unlimited · Synced ({cloudTotalScans} saved)
+        {/* Fresh 2027 Hero Banner (shown on interactive workbench routes) */}
+        {showWorkbenchHero && (
+          <section className="border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] shadow-[6px_6px_0px_#0F172A] dark:shadow-[6px_6px_0px_#6366F1] flex flex-col overflow-hidden">
+            <div className="p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-6 bg-gradient-to-r from-white via-sky-50/40 to-indigo-50/60 dark:from-[#0F172A] dark:via-slate-900 dark:to-indigo-950/35">
+              <div className="space-y-2 max-w-2xl">
+                <div className="flex items-center gap-2 text-xs font-medium text-slate-600 dark:text-slate-400 flex-wrap">
+                  <span className="font-semibold text-indigo-600 dark:text-indigo-400 inline-flex items-center gap-1">
+                    <Sparkles className="w-3.5 h-3.5" />
+                    AI-assisted threat protection
                   </span>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => openLoginModal()}
-                    className="font-semibold text-sky-700 dark:text-sky-400 hover:underline cursor-pointer tabular-nums"
-                  >
-                    {remainingFreeUses}/{freeLimit} free checks left
-                  </button>
-                )}
-              </div>
-              <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight leading-tight text-slate-950 dark:text-white">
-                Smarter phishing, lookalike &amp; scam defense built for today&rsquo;s web
-              </h1>
-              <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                Test live URLs, inspect suspicious SMS or ClickFix messages with AI, trigger DOM &amp; download traps, and preview the 380px extension popup.
-              </p>
-            </div>
-
-            <div className="flex items-center gap-4 border border-slate-950 dark:border-slate-600 bg-white dark:bg-[#0B1120] px-4 py-3 shrink-0 self-start md:self-auto">
-              <PixelScore
-                value={assessment.score}
-                paused={!settings.enabled}
-                pixelSize={6}
-                color={badge.pixel}
-              />
-              <div className="space-y-1">
-                <div className="font-mono text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">
-                  Live Badge
+                  <span aria-hidden="true">·</span>
+                  <span>Manifest V3</span>
+                  <span aria-hidden="true">·</span>
+                  {user ? (
+                    <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                      Unlimited · Synced ({cloudTotalScans} saved)
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => openLoginModal()}
+                      className="font-semibold text-sky-700 dark:text-sky-400 hover:underline cursor-pointer tabular-nums"
+                    >
+                      {remainingFreeUses}/{freeLimit} free checks left
+                    </button>
+                  )}
                 </div>
-                <span className={`inline-block border px-2 py-0.5 font-mono text-xs font-extrabold ${badge.bg}`}>
-                  {badge.text}
-                </span>
+                <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight leading-tight text-slate-950 dark:text-white">
+                  Smarter phishing, lookalike &amp; scam defense built for today&rsquo;s web
+                </h1>
+                <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Test live URLs, inspect suspicious SMS or ClickFix messages with AI, trigger DOM &amp; download traps, and preview the live extension popup.
+                </p>
+              </div>
+
+              <div className="flex items-center gap-4 border border-slate-950 dark:border-slate-600 bg-white dark:bg-[#0B1120] px-4 py-3 shrink-0 self-start md:self-auto">
+                <PixelScore
+                  value={assessment.score}
+                  paused={!settings.enabled}
+                  pixelSize={6}
+                  color={badge.pixel}
+                />
+                <div className="space-y-1">
+                  <div className="font-mono text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">
+                    Live Badge
+                  </div>
+                  <span className={`inline-block border px-2 py-0.5 font-mono text-xs font-extrabold ${badge.bg}`}>
+                    {badge.text}
+                  </span>
+                </div>
               </div>
             </div>
-          </div>
-          <PixelAccentStrip height={8} />
-        </section>
+            <PixelAccentStrip height={8} />
+          </section>
+        )}
 
-        {/* ── TAB 1: Live Popup & Interactive Simulator ── */}
-        {activeTab === 'popup' && (
-          <div className="grid grid-cols-1 lg:grid-cols-[1fr_380px] gap-6 items-start">
+        <Routes>
+          {/* ── ROUTE 1: Live Popup & Interactive Simulator ── */}
+          <Route
+            path="/"
+            element={
+              <div className="grid grid-cols-1 lg:grid-cols-[1fr_380px] gap-6 items-start">
             {/* Left Interactive Controls */}
             <div className="border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] shadow-[5px_5px_0px_#0EA5E9] divide-y divide-slate-200 dark:divide-slate-800">
               {/* Custom URL Input */}
@@ -870,14 +906,13 @@ export default function App() {
                   <h2 className="font-mono text-xs font-bold uppercase tracking-wider text-slate-950 dark:text-white">
                     02 · Interactive test scenarios
                   </h2>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('scam')}
-                    className="inline-flex items-center gap-1 font-mono text-[11px] font-bold text-indigo-600 hover:underline dark:text-indigo-400 cursor-pointer"
+                  <Link
+                    to="/scam-check"
+                    className="inline-flex items-center gap-1 font-mono text-[11px] font-bold text-indigo-600 hover:underline dark:text-indigo-400"
                   >
                     <Sparkles className="w-3 h-3" />
                     Try AI Message Scanner
-                  </button>
+                  </Link>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -983,7 +1018,7 @@ export default function App() {
               </section>
             </div>
 
-            {/* Right Column: Exact 380px Extension Popup */}
+            {/* Right Column: Extension Popup Preview */}
             <div className="flex flex-col items-center gap-3 w-full">
               <div className="w-[380px] max-w-full border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] px-3 py-2 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0 font-mono text-xs text-slate-700 dark:text-slate-300 truncate">
@@ -1034,171 +1069,201 @@ export default function App() {
               />
 
               {assessment.score >= 70 && (
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('warning')}
-                  className="w-[380px] max-w-full border border-rose-600 bg-rose-500 hover:bg-rose-600 py-2 font-mono text-xs font-bold uppercase text-white transition-colors cursor-pointer"
+                <Link
+                  to="/warning"
+                  className="w-[380px] max-w-full border border-rose-600 bg-rose-500 hover:bg-rose-600 py-2 font-mono text-xs font-bold uppercase text-white text-center transition-colors"
                 >
                   Open Warning Interstitial →
-                </button>
+                </Link>
               )}
             </div>
           </div>
-        )}
-
-        {/* ── TAB 2: AI Scam & Message Inspector ── */}
-        {activeTab === 'scam' && (
-          <MessageScanner
-            onBeforeScan={() => requireQuota('run unlimited AI message checks')}
-            onScanComplete={handleMessageScanSaved}
-          />
-        )}
-
-        {/* ── TAB 3: Custom Wildcard Domain Rules Manager ── */}
-        {activeTab === 'rules' && (
-          <DomainRulesManager
-            settings={settings}
-            isSignedIn={Boolean(user)}
-            onUpdateLists={(allowList, blockList, logEntry) => {
-              void handleSettingsChange({ allowList, blockList });
-              if (logEntry) {
-                void persistLog(logEntry);
-              }
-            }}
-          />
-        )}
-
-        {/* ── TAB 3: Cloud History, Logs & Saved Filters ── */}
-        {activeTab === 'history' && (
-          <HistoryLogsView
-            scans={cloudScanHistory}
-            logs={cloudLogs}
-            filters={activeFilters}
-            loading={cloudLoading}
-            onFiltersChange={handleFiltersChange}
-            onDeleteScan={handleDeleteScan}
-            onDeleteLog={handleDeleteLog}
-            onClearScans={handleClearScans}
-            onClearLogs={handleClearLogs}
-            onReinspectUrl={(url) => {
-              setActiveTab('popup');
-              void handleCustomUrlAnalyze(url);
-            }}
-          />
-        )}
-
-        {/* ── TAB 3: Warning Interstitial ── */}
-        {activeTab === 'warning' && (
-          <WarningView
-            compact
-            assessment={
-              assessment.signals.length > 0
-                ? assessment
-                : evaluateRisk({
-                    url: TEST_SCENARIOS[0].url,
-                    settings,
-                    rdap: TEST_SCENARIOS[0].rdap,
-                    pageReport: TEST_SCENARIOS[0].pageReport,
-                  })
             }
-            onGoBack={() => setActiveTab('popup')}
-            onTrustAnyway={() => {
-              handleTrust(assessment.rootDomain);
-              setActiveTab('popup');
-            }}
           />
-        )}
 
-        {/* ── TAB 4: Setup Guide ── */}
-        {activeTab === 'setup' && (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-            <div className="border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] shadow-[5px_5px_0px_#10B981] divide-y divide-slate-200 dark:divide-slate-800">
-              <div className="p-5 space-y-3">
-                <h2 className="font-mono text-xs font-bold uppercase tracking-wider">
-                  01 · Build &amp; load unpacked
-                </h2>
-                <div className="flex items-center justify-between border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 font-mono text-xs font-bold">
-                  <code>npm install &amp;&amp; npm run build</code>
-                  <button
-                    type="button"
-                    onClick={() => copyText('build', 'npm install && npm run build')}
-                    className="border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1 hover:bg-sky-500 hover:text-slate-950 cursor-pointer transition-colors"
-                  >
-                    {copiedCmd === 'build' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
-                  </button>
-                </div>
-                <ol className="text-xs text-slate-600 dark:text-slate-300 space-y-2 leading-relaxed list-decimal pl-4">
-                  <li>Open <span className="font-mono font-bold text-slate-950 dark:text-white">chrome://extensions</span> and enable <strong>Developer mode</strong>.</li>
-                  <li>Click <strong>Load unpacked</strong> and select the generated <span className="font-mono font-bold text-slate-950 dark:text-white">dist/</span> folder.</li>
-                  <li>Pin <strong>LinkGuard</strong> to view the live risk badge while browsing.</li>
-                </ol>
-              </div>
-
-              <div className="p-5 space-y-2.5">
-                <h2 className="font-mono text-xs font-bold uppercase tracking-wider">
-                  02 · Safe verification tests
-                </h2>
-                <div className="space-y-2 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                  <div>
-                    <span className="border border-rose-300 bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-200 px-1 py-0.5 font-mono text-[10px] font-bold uppercase mr-1.5">
-                      IDN
-                    </span>
-                    <span className="font-mono font-bold text-slate-950 dark:text-white">https://xn--80ak6aa92e.com</span> — flags 5 Cyrillic lookalike chars mimicking apple.com.
-                  </div>
-                  <div>
-                    <span className="border border-amber-300 bg-amber-100 text-amber-900 dark:bg-amber-500/20 dark:text-amber-200 px-1 py-0.5 font-mono text-[10px] font-bold uppercase mr-1.5">
-                      URL
-                    </span>
-                    <span className="font-mono font-bold text-slate-950 dark:text-white">https://amazon.com.secure-login.xyz</span> — extracts true root <span className="font-mono">secure-login.xyz</span>.
-                  </div>
-                  <div>
-                    <span className="border border-rose-300 bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-200 px-1 py-0.5 font-mono text-[10px] font-bold uppercase mr-1.5">
-                      FILE
-                    </span>
-                    <span className="font-mono font-bold text-slate-950 dark:text-white">movie.mp4.exe</span> — double-extension download paused automatically.
-                  </div>
-                </div>
-              </div>
-              <PixelAccentStrip height={8} />
-            </div>
-
-            <div className="border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] shadow-[5px_5px_0px_#0F172A] dark:shadow-[5px_5px_0px_#0EA5E9] flex flex-col">
-              <div className="border-b border-slate-950 dark:border-slate-700 bg-slate-950 text-[#BEF264] px-4 py-2 font-mono text-[11px] font-bold uppercase">
-                Extension File Tree
-              </div>
-              <pre className="p-4 font-mono text-[11px] leading-relaxed text-slate-700 dark:text-slate-300 overflow-x-auto">
-                {EXTENSION_FILE_TREE}
-              </pre>
-              <PixelAccentStrip height={8} />
-            </div>
-          </div>
-        )}
-
-        {/* ── TAB 6: How to Use Guide ── */}
-        {activeTab === 'guide' && (
-          <HowToUseView
-            onNavigate={(tab) => navigateToTab(tab)}
-            onOpenSignIn={() => openLoginModal()}
-            isSignedIn={Boolean(user)}
-            remainingFreeUses={remainingFreeUses}
-            freeLimit={freeLimit}
+          {/* ── ROUTE 2: AI Scam & Message Inspector ── */}
+          <Route
+            path="/scam-check"
+            element={
+              <MessageScanner
+                onBeforeScan={() => requireQuota('run unlimited AI message checks')}
+                onScanComplete={handleMessageScanSaved}
+              />
+            }
           />
-        )}
+
+          {/* ── ROUTE 3: Custom Wildcard Domain Rules Manager ── */}
+          <Route
+            path="/rules"
+            element={
+              <DomainRulesManager
+                settings={settings}
+                isSignedIn={Boolean(user)}
+                onUpdateLists={(allowList, blockList, logEntry) => {
+                  void handleSettingsChange({ allowList, blockList });
+                  if (logEntry) {
+                    void persistLog(logEntry);
+                  }
+                }}
+              />
+            }
+          />
+
+          {/* ── ROUTE 4: Cloud History, Logs & Saved Filters ── */}
+          <Route
+            path="/history"
+            element={
+              <HistoryLogsView
+                scans={cloudScanHistory}
+                logs={cloudLogs}
+                filters={activeFilters}
+                loading={cloudLoading}
+                onFiltersChange={handleFiltersChange}
+                onDeleteScan={handleDeleteScan}
+                onDeleteLog={handleDeleteLog}
+                onClearScans={handleClearScans}
+                onClearLogs={handleClearLogs}
+                onReinspectUrl={(url) => {
+                  navigate('/');
+                  void handleCustomUrlAnalyze(url);
+                }}
+              />
+            }
+          />
+
+          {/* ── ROUTE 5: Warning Interstitial ── */}
+          <Route
+            path="/warning"
+            element={
+              <WarningView
+                compact
+                assessment={
+                  assessment.signals.length > 0
+                    ? assessment
+                    : evaluateRisk({
+                        url: TEST_SCENARIOS[0].url,
+                        settings,
+                        rdap: TEST_SCENARIOS[0].rdap,
+                        pageReport: TEST_SCENARIOS[0].pageReport,
+                      })
+                }
+                onGoBack={() => navigate('/')}
+                onTrustAnyway={() => {
+                  handleTrust(assessment.rootDomain);
+                  navigate('/');
+                }}
+              />
+            }
+          />
+
+          {/* ── ROUTE 6: Setup Guide ── */}
+          <Route
+            path="/setup"
+            element={
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+                <div className="border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] shadow-[5px_5px_0px_#10B981] divide-y divide-slate-200 dark:divide-slate-800">
+                  <div className="p-5 space-y-3">
+                    <h2 className="font-mono text-xs font-bold uppercase tracking-wider">
+                      01 · Build &amp; load unpacked
+                    </h2>
+                    <div className="flex items-center justify-between border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-2 font-mono text-xs font-bold">
+                      <code>npm install &amp;&amp; npm run build</code>
+                      <button
+                        type="button"
+                        onClick={() => copyText('build', 'npm install && npm run build')}
+                        className="border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1 hover:bg-sky-500 hover:text-slate-950 cursor-pointer transition-colors"
+                      >
+                        {copiedCmd === 'build' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+                    <ol className="text-xs text-slate-600 dark:text-slate-300 space-y-2 leading-relaxed list-decimal pl-4">
+                      <li>Open <span className="font-mono font-bold text-slate-950 dark:text-white">chrome://extensions</span> and enable <strong>Developer mode</strong>.</li>
+                      <li>Click <strong>Load unpacked</strong> and select the generated <span className="font-mono font-bold text-slate-950 dark:text-white">dist/</span> folder.</li>
+                      <li>Pin <strong>LinkGuard</strong> to view the live risk badge while browsing.</li>
+                    </ol>
+                  </div>
+
+                  <div className="p-5 space-y-2.5">
+                    <h2 className="font-mono text-xs font-bold uppercase tracking-wider">
+                      02 · Safe verification tests
+                    </h2>
+                    <div className="space-y-2 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                      <div>
+                        <span className="border border-rose-300 bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-200 px-1 py-0.5 font-mono text-[10px] font-bold uppercase mr-1.5">
+                          IDN
+                        </span>
+                        <span className="font-mono font-bold text-slate-950 dark:text-white">https://xn--80ak6aa92e.com</span> — flags 5 Cyrillic lookalike chars mimicking apple.com.
+                      </div>
+                      <div>
+                        <span className="border border-amber-300 bg-amber-100 text-amber-900 dark:bg-amber-500/20 dark:text-amber-200 px-1 py-0.5 font-mono text-[10px] font-bold uppercase mr-1.5">
+                          URL
+                        </span>
+                        <span className="font-mono font-bold text-slate-950 dark:text-white">https://amazon.com.secure-login.xyz</span> — extracts true root <span className="font-mono">secure-login.xyz</span>.
+                      </div>
+                      <div>
+                        <span className="border border-rose-300 bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-200 px-1 py-0.5 font-mono text-[10px] font-bold uppercase mr-1.5">
+                          FILE
+                        </span>
+                        <span className="font-mono font-bold text-slate-950 dark:text-white">movie.mp4.exe</span> — double-extension download paused automatically.
+                      </div>
+                    </div>
+                  </div>
+                  <PixelAccentStrip height={8} />
+                </div>
+
+                <div className="border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] shadow-[5px_5px_0px_#0F172A] dark:shadow-[5px_5px_0px_#0EA5E9] flex flex-col">
+                  <div className="border-b border-slate-950 dark:border-slate-700 bg-slate-950 text-[#BEF264] px-4 py-2 font-mono text-[11px] font-bold uppercase">
+                    Extension File Tree
+                  </div>
+                  <pre className="p-4 font-mono text-[11px] leading-relaxed text-slate-700 dark:text-slate-300 overflow-x-auto">
+                    {EXTENSION_FILE_TREE}
+                  </pre>
+                  <PixelAccentStrip height={8} />
+                </div>
+              </div>
+            }
+          />
+
+          {/* ── ROUTE 7: How to Use Guide ── */}
+          <Route
+            path="/how-to-use"
+            element={
+              <HowToUseView
+                onNavigate={(tab) => navigateToTab(tab)}
+                onOpenSignIn={() => openLoginModal()}
+                isSignedIn={Boolean(user)}
+                remainingFreeUses={remainingFreeUses}
+                freeLimit={freeLimit}
+              />
+            }
+          />
+
+          {/* ── ROUTE 8: About Us ── */}
+          <Route path="/about" element={<AboutUsView />} />
+
+          {/* ── ROUTE 9: Privacy Policy ── */}
+          <Route path="/privacy-policy" element={<PrivacyPolicyView />} />
+
+          {/* ── ROUTE 10: Terms & Conditions ── */}
+          <Route path="/terms-and-conditions" element={<TermsView />} />
+
+          {/* 404 Not Found */}
+          <Route path="*" element={<NotFoundView />} />
+        </Routes>
       </main>
 
       {/* Editorial Footer */}
       <footer className="mt-10 border-t border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0B1120]">
         <div className="max-w-[1200px] mx-auto px-5 sm:px-6 py-10 grid grid-cols-1 md:grid-cols-12 gap-8">
           {/* Brand Column */}
-          <div className="md:col-span-6 space-y-3">
-            <button
-              type="button"
-              onClick={() => navigateToTab('popup')}
-              className="inline-flex items-center gap-2 text-lg font-extrabold tracking-tight text-slate-950 dark:text-white cursor-pointer"
+          <div className="md:col-span-5 space-y-3">
+            <Link
+              to="/"
+              className="inline-flex items-center gap-2 text-lg font-extrabold tracking-tight text-slate-950 dark:text-white"
             >
               <PixelShieldMark size={22} />
               LinkGuard
-            </button>
+            </Link>
             <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed max-w-md">
               Real-time Manifest V3 protection against phishing, Unicode homograph domains, clickjacking overlays, risky downloads, and social-engineering scams.
             </p>
@@ -1229,26 +1294,85 @@ export default function App() {
           </div>
 
           {/* Resources Links */}
-          <div className="md:col-span-3 space-y-2.5">
+          <div className="md:col-span-2 space-y-2.5">
             <h3 className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
               Documentation
             </h3>
             <ul className="space-y-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
               <li>
-                <button type="button" onClick={() => navigateToTab('guide')} className="hover:text-indigo-600 dark:hover:text-sky-400 cursor-pointer">
+                <NavLink
+                  to="/how-to-use"
+                  className={({ isActive }) =>
+                    isActive
+                      ? 'font-bold text-indigo-600 dark:text-sky-400'
+                      : 'hover:text-indigo-600 dark:hover:text-sky-400'
+                  }
+                >
                   How to Use
-                </button>
+                </NavLink>
               </li>
               <li>
-                <button type="button" onClick={() => navigateToTab('setup')} className="hover:text-indigo-600 dark:hover:text-sky-400 cursor-pointer">
+                <NavLink
+                  to="/setup"
+                  className={({ isActive }) =>
+                    isActive
+                      ? 'font-bold text-indigo-600 dark:text-sky-400'
+                      : 'hover:text-indigo-600 dark:hover:text-sky-400'
+                  }
+                >
                   Setup
-                </button>
+                </NavLink>
+              </li>
+            </ul>
+          </div>
+
+          {/* Company & Legal Links */}
+          <div className="md:col-span-3 space-y-2.5">
+            <h3 className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Company &amp; Legal
+            </h3>
+            <ul className="space-y-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
+              <li>
+                <NavLink
+                  to="/about"
+                  className={({ isActive }) =>
+                    isActive
+                      ? 'font-bold text-indigo-600 dark:text-sky-400'
+                      : 'hover:text-indigo-600 dark:hover:text-sky-400'
+                  }
+                >
+                  About Us
+                </NavLink>
+              </li>
+              <li>
+                <NavLink
+                  to="/privacy-policy"
+                  className={({ isActive }) =>
+                    isActive
+                      ? 'font-bold text-indigo-600 dark:text-sky-400'
+                      : 'hover:text-indigo-600 dark:hover:text-sky-400'
+                  }
+                >
+                  Privacy Policy
+                </NavLink>
+              </li>
+              <li>
+                <NavLink
+                  to="/terms-and-conditions"
+                  className={({ isActive }) =>
+                    isActive
+                      ? 'font-bold text-indigo-600 dark:text-sky-400'
+                      : 'hover:text-indigo-600 dark:hover:text-sky-400'
+                  }
+                >
+                  Terms &amp; Conditions
+                </NavLink>
               </li>
             </ul>
           </div>
 
           {/* Account Links */}
-          <div className="md:col-span-3 space-y-2.5">
+          <div className="md:col-span-2 space-y-2.5">
             <h3 className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
               Account
             </h3>
