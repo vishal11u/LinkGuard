@@ -1,0 +1,116 @@
+import { AiMessageScanResult, AiSiteBrief } from '../types/ai';
+import { RiskAssessment } from '../types/linkguard';
+
+function getApiBase(): string {
+  // In the web workbench preview, relative /api/* hits server.ts directly.
+  if (typeof window !== 'undefined' && (window.location.protocol === 'http:' || window.location.protocol === 'https:')) {
+    return '';
+  }
+  return '';
+}
+
+export function buildScanContextText(assessment: RiskAssessment): string {
+  const signalLines = assessment.signals
+    .slice(0, 6)
+    .map((s) => `- [L${s.layer}] ${s.title} (+${s.scoreImpact}): ${s.detail}`)
+    .join('\n');
+  return [
+    `URL: ${assessment.url}`,
+    `Root domain: ${assessment.rootDomain}`,
+    `Decoded hostname: ${assessment.domainInfo.decodedHostname}`,
+    `Risk score: ${assessment.score}/100 (${assessment.label})`,
+    assessment.rdap?.ageDays !== undefined ? `Domain age: ${assessment.rdap.ageDays} days` : 'Domain age: unknown',
+    signalLines ? `Signals:\n${signalLines}` : 'Signals: none detected',
+  ].join('\n');
+}
+
+export async function requestAiSiteBrief(assessment: RiskAssessment): Promise<AiSiteBrief> {
+  const res = await fetch(`${getApiBase()}/api/ai/explain-site`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      url: assessment.url,
+      rootDomain: assessment.rootDomain,
+      decodedHostname: assessment.domainInfo.decodedHostname,
+      score: assessment.score,
+      rdapAgeDays: assessment.rdap?.ageDays,
+      signals: assessment.signals.map((s) => ({
+        layer: s.layer,
+        title: s.title,
+        detail: s.detail,
+      })),
+    }),
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error || `AI analysis failed (${res.status}).`);
+  }
+  return data as AiSiteBrief;
+}
+
+export async function requestAiMessageScan(message: string): Promise<AiMessageScanResult> {
+  const res = await fetch(`${getApiBase()}/api/ai/scan-message`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ message }),
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error || `Message scan failed (${res.status}).`);
+  }
+  return data as AiMessageScanResult;
+}
+
+export async function streamAiAdvisorAnswer(
+  question: string,
+  assessment: RiskAssessment | null,
+  onDelta: (chunk: string) => void
+): Promise<void> {
+  const res = await fetch(`${getApiBase()}/api/ai/ask`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      question,
+      context: assessment ? buildScanContextText(assessment) : '',
+    }),
+  });
+
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data?.error || `Advisor request failed (${res.status}).`);
+  }
+
+  const reader = res.body?.getReader();
+  if (!reader) {
+    throw new Error('Streaming is not available in this browser.');
+  }
+
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    const lines = buffer.split('\n\n');
+    buffer = lines.pop() ?? '';
+
+    for (const block of lines) {
+      const dataLine = block
+        .split('\n')
+        .find((line) => line.startsWith('data: '));
+      if (!dataLine) continue;
+      const jsonStr = dataLine.slice(6).trim();
+      if (!jsonStr) continue;
+      const event = JSON.parse(jsonStr);
+      if (event.type === 'delta' && typeof event.text === 'string') {
+        onDelta(event.text);
+      } else if (event.type === 'error') {
+        throw new Error(event.message || 'Streaming error.');
+      }
+    }
+  }
+}

@@ -1,0 +1,382 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ─── Pillar 1: Global Default-Deny Safety Net ──────────────────────────────
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ─── Global Hardened Helper Primitives ─────────────────────────────────────
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isNumRange(val, minVal, maxVal) {
+      return (val is int || val is float) && val >= minVal && val <= maxVal;
+    }
+
+    function isBoundedStringList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+    }
+
+    // ─── Entity Validation Blueprints (No existing() or diff() inside!) ───────
+    function isValidActiveFilters(f) {
+      return f is map &&
+        f.keys().hasAll([
+          'heatmapRiskOnly',
+          'historyLevel',
+          'historySource',
+          'logSeverity',
+          'scenarioId'
+        ]) &&
+        f.keys().hasOnly([
+          'heatmapRiskOnly',
+          'historyLevel',
+          'historySource',
+          'logSeverity',
+          'scenarioId'
+        ]) &&
+        f.heatmapRiskOnly is bool &&
+        f.historyLevel in ['all', 'safe', 'caution', 'high'] &&
+        f.historySource in ['all', 'url', 'ai_brief', 'message', 'deep_scan'] &&
+        f.logSeverity in ['all', 'info', 'warn', 'high'] &&
+        isStr(f.scenarioId, 0, 40);
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'email',
+          'displayName',
+          'photoURL',
+          'plan',
+          'totalScans',
+          'protectionEnabled',
+          'theme',
+          'sensitivity',
+          'rdapLookupEnabled',
+          'neutralizeClickjack',
+          'notificationsEnabled',
+          'autoBlockHighRisk',
+          'allowList',
+          'blockList',
+          'activeFilters',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'email',
+          'displayName',
+          'photoURL',
+          'plan',
+          'totalScans',
+          'protectionEnabled',
+          'theme',
+          'sensitivity',
+          'rdapLookupEnabled',
+          'neutralizeClickjack',
+          'notificationsEnabled',
+          'autoBlockHighRisk',
+          'allowList',
+          'blockList',
+          'activeFilters',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.uid == userId &&
+        data.uid == request.auth.uid &&
+        isValidId(data.uid) &&
+        isStr(data.email, 3, 160) &&
+        isStr(data.displayName, 0, 100) &&
+        isStr(data.photoURL, 0, 500) &&
+        data.plan == 'member' &&
+        isNumRange(data.totalScans, 0, 1000000) &&
+        data.protectionEnabled is bool &&
+        data.theme in ['light', 'dark', 'system'] &&
+        data.sensitivity in ['relaxed', 'balanced', 'strict'] &&
+        data.rdapLookupEnabled is bool &&
+        data.neutralizeClickjack is bool &&
+        data.notificationsEnabled is bool &&
+        data.autoBlockHighRisk is bool &&
+        isBoundedStringList(data.allowList, 50) &&
+        isBoundedStringList(data.blockList, 50) &&
+        isValidActiveFilters(data.activeFilters) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidScanHistory(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'url',
+          'rootDomain',
+          'decodedHostname',
+          'score',
+          'level',
+          'topCategory',
+          'source',
+          'summary',
+          'signalTitles',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId',
+          'url',
+          'rootDomain',
+          'decodedHostname',
+          'score',
+          'level',
+          'topCategory',
+          'source',
+          'summary',
+          'signalTitles',
+          'createdAt'
+        ]) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.ownerId) &&
+        isStr(data.url, 1, 600) &&
+        isStr(data.rootDomain, 1, 200) &&
+        isStr(data.decodedHostname, 1, 255) &&
+        isNumRange(data.score, 0, 100) &&
+        data.level in ['safe', 'caution', 'high'] &&
+        data.topCategory in ['URL', 'DOM', 'FILE', 'SAFE', 'AI'] &&
+        data.source in ['url', 'ai_brief', 'message', 'deep_scan'] &&
+        isStr(data.summary, 0, 400) &&
+        isBoundedStringList(data.signalTitles, 10) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidUserLog(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'type',
+          'title',
+          'detail',
+          'severity',
+          'domain',
+          'evidence',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId',
+          'type',
+          'title',
+          'detail',
+          'severity',
+          'domain',
+          'evidence',
+          'createdAt'
+        ]) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.ownerId) &&
+        isStr(data.type, 1, 50) &&
+        isStr(data.title, 1, 140) &&
+        isStr(data.detail, 0, 500) &&
+        data.severity in ['info', 'warn', 'high'] &&
+        isStr(data.domain, 0, 200) &&
+        isStr(data.evidence, 0, 300) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidHeatmapBucket(data, userId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'dayKey',
+          'slotIndex',
+          'scans',
+          'flagged',
+          'scoreSum',
+          'peakScore',
+          'topCategory',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId',
+          'dayKey',
+          'slotIndex',
+          'scans',
+          'flagged',
+          'scoreSum',
+          'peakScore',
+          'topCategory',
+          'updatedAt'
+        ]) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.ownerId) &&
+        isStr(data.dayKey, 10, 10) &&
+        data.dayKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        isNumRange(data.slotIndex, 0, 5) &&
+        isNumRange(data.scans, 0, 100000) &&
+        isNumRange(data.flagged, 0, 100000) &&
+        isNumRange(data.scoreSum, 0, 10000000) &&
+        isNumRange(data.peakScore, 0, 100) &&
+        data.topCategory in ['URL', 'DOM', 'FILE', 'SAFE'] &&
+        data.updatedAt is timestamp;
+    }
+
+    function userProfileExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    // ─── /users/{userId} (Private PII + Synced Settings/Lists/Filters) ────────
+    match /users/{userId} {
+      allow get: if isVerified() && isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isVerified() &&
+        isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().email == request.auth.token.email &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerified() &&
+        isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().plan == existing().plan &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // Action: Update protection preferences
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'protectionEnabled',
+            'theme',
+            'sensitivity',
+            'rdapLookupEnabled',
+            'neutralizeClickjack',
+            'notificationsEnabled',
+            'autoBlockHighRisk',
+            'updatedAt'
+          ]) ||
+          // Action: Update Allow/Block lists
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'allowList',
+            'blockList',
+            'updatedAt'
+          ]) ||
+          // Action: Save active UI filters
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'activeFilters',
+            'updatedAt'
+          ]) ||
+          // Action: Refresh profile display metadata
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName',
+            'photoURL',
+            'updatedAt'
+          ]) ||
+          // Action: Increment scan counter (monotonic)
+          (
+            incoming().totalScans >= existing().totalScans &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'totalScans',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerified() && isOwner(userId) && isValidId(userId);
+
+      // ─── /users/{userId}/scanHistory/{scanId} (Immutable Records) ──────────
+      match /scanHistory/{scanId} {
+        allow get: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(scanId);
+        allow list: if isVerified() && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerified() &&
+          isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(scanId) &&
+          isValidScanHistory(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          userProfileExists(userId);
+
+        allow update: if false;
+        allow delete: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(scanId);
+      }
+
+      // ─── /users/{userId}/logs/{logId} (Append-Only User Logs) ──────────────
+      match /logs/{logId} {
+        allow get: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(logId);
+        allow list: if isVerified() && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerified() &&
+          isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(logId) &&
+          isValidUserLog(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          userProfileExists(userId);
+
+        allow update: if false;
+        allow delete: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(logId);
+      }
+
+      // ─── /users/{userId}/heatmapBuckets/{bucketId} (Synced Telemetry) ───────
+      match /heatmapBuckets/{bucketId} {
+        allow get: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(bucketId);
+        allow list: if isVerified() && isOwner(userId) && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerified() &&
+          isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(bucketId) &&
+          isValidHeatmapBucket(incoming(), userId) &&
+          incoming().updatedAt == request.time &&
+          userProfileExists(userId);
+
+        allow update: if isVerified() &&
+          isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(bucketId) &&
+          isValidHeatmapBucket(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().dayKey == existing().dayKey &&
+          incoming().slotIndex == existing().slotIndex &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'scans',
+            'flagged',
+            'scoreSum',
+            'peakScore',
+            'topCategory',
+            'updatedAt'
+          ]);
+
+        allow delete: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(bucketId);
+      }
+    }
+  }
+}
