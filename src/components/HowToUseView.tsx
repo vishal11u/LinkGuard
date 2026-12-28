@@ -6,9 +6,11 @@ import {
   ChevronRight,
   Cloud,
   Copy,
+  Globe,
   History,
   Layers,
   Lock,
+  Puzzle,
   ShieldCheck,
   Sparkles,
   Terminal,
@@ -16,7 +18,7 @@ import {
 import { PixelAccentStrip } from './PixelAssets';
 
 interface HowToUseViewProps {
-  onNavigate: (tab: 'popup' | 'scam' | 'history' | 'warning' | 'setup') => void;
+  onNavigate: (tab: 'popup' | 'scam' | 'rules' | 'history' | 'warning' | 'setup') => void;
   onOpenSignIn: () => void;
   isSignedIn: boolean;
   remainingFreeUses: number;
@@ -96,6 +98,100 @@ export function HowToUseView({
           </div>
         </div>
         <PixelAccentStrip height={8} />
+      </section>
+
+      {/* Website vs Chrome Extension */}
+      <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] border-t-4 border-t-sky-500 p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-2 font-mono text-xs font-bold uppercase text-sky-700 dark:text-sky-400">
+              <Globe className="w-4 h-4" />
+              LinkGuard Website (Web Workbench)
+            </div>
+            <span className="border border-sky-300 bg-sky-50 text-sky-900 dark:bg-sky-500/20 dark:text-sky-200 dark:border-sky-500/40 px-2 py-0.5 font-mono text-[9px] font-bold uppercase">
+              On-Demand
+            </span>
+          </div>
+          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+            Use the website anytime without installing anything—ideal for checking suspicious links before clicking, inspecting scam texts with AI, and managing your account.
+          </p>
+          <ul className="space-y-1.5 text-xs text-slate-700 dark:text-slate-200">
+            <li className="flex items-start gap-2">
+              <Check className="w-3.5 h-3.5 text-sky-500 shrink-0 mt-0.5" />
+              <span>Test URLs, attack scenarios, and interactive Layer 2 &amp; 3 traps in the Live Popup</span>
+            </li>
+            <li className="flex items-start gap-2">
+              <Check className="w-3.5 h-3.5 text-sky-500 shrink-0 mt-0.5" />
+              <span>Paste suspicious SMS, emails, or ClickFix prompts in <strong>Scam Check</strong></span>
+            </li>
+            <li className="flex items-start gap-2">
+              <Check className="w-3.5 h-3.5 text-sky-500 shrink-0 mt-0.5" />
+              <span>Add and test custom wildcard rules (<code className="font-mono">*.xyz</code>, <code className="font-mono">login-*.top</code>) in <strong>Rules</strong></span>
+            </li>
+            <li className="flex items-start gap-2">
+              <Check className="w-3.5 h-3.5 text-sky-500 shrink-0 mt-0.5" />
+              <span>Browse, filter, and export your cloud <strong>History &amp; Logs</strong> as CSV</span>
+            </li>
+          </ul>
+          <div className="pt-1 flex flex-wrap gap-3 font-mono text-[11px] font-bold uppercase">
+            <button
+              type="button"
+              onClick={() => onNavigate('rules')}
+              className="text-sky-700 dark:text-sky-400 hover:underline cursor-pointer"
+            >
+              Manage Rules →
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('scam')}
+              className="text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+            >
+              Try Scam Check →
+            </button>
+          </div>
+        </div>
+
+        <div className="border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] border-t-4 border-t-emerald-500 p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-2 font-mono text-xs font-bold uppercase text-emerald-700 dark:text-emerald-400">
+              <Puzzle className="w-4 h-4" />
+              Chrome Extension (Manifest V3)
+            </div>
+            <span className="border border-emerald-300 bg-emerald-50 text-emerald-900 dark:bg-emerald-500/20 dark:text-emerald-200 dark:border-emerald-500/40 px-2 py-0.5 font-mono text-[9px] font-bold uppercase">
+              Automatic
+            </span>
+          </div>
+          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+            Install the unpacked extension in Chrome for hands-free, real-time protection across every website you visit, download, or interact with.
+          </p>
+          <ul className="space-y-1.5 text-xs text-slate-700 dark:text-slate-200">
+            <li className="flex items-start gap-2">
+              <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
+              <span>Scores every navigation automatically with a live toolbar badge (<code className="font-mono">OK</code> / <code className="font-mono">!</code> / <code className="font-mono">✕</code>)</span>
+            </li>
+            <li className="flex items-start gap-2">
+              <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
+              <span>Detects fake login forms, cross-domain hijacks, and neutralizes invisible clickjacks</span>
+            </li>
+            <li className="flex items-start gap-2">
+              <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
+              <span>Pauses double-extension files (<code className="font-mono">movie.mp4.exe</code>) and catches clipboard hijacks</span>
+            </li>
+            <li className="flex items-start gap-2">
+              <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
+              <span>Shows your signed-in name, email, saved scan count, and sync status in the popup</span>
+            </li>
+          </ul>
+          <div className="pt-1 font-mono text-[11px] font-bold uppercase">
+            <button
+              type="button"
+              onClick={() => onNavigate('setup')}
+              className="text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer"
+            >
+              Install Extension Guide →
+            </button>
+          </div>
+        </div>
       </section>
 
       {/* 4-Step Quick Start */}

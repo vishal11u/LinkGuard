@@ -45,8 +45,15 @@ interface PopupAppProps {
     isSignedIn: boolean;
     remainingFreeUses: number;
     freeLimit: number;
+    displayName?: string | null;
+    email?: string | null;
+    photoURL?: string | null;
+    totalScans?: number;
+    rulesCount?: number;
     onSignInClick: () => void;
+    onSignOutClick?: () => void;
   };
+  onOpenFullRules?: () => void;
 }
 
 const CHECK_CODES: Record<string, string> = {
@@ -155,6 +162,7 @@ export function PopupApp({
   onAiBriefComplete,
   onAiQuestionComplete,
   accountStatus,
+  onOpenFullRules,
 }: PopupAppProps) {
   const isControlled = Boolean(previewAssessment && previewSettings);
 
@@ -530,6 +538,23 @@ export function PopupApp({
             <span className="mt-1 font-mono text-[9px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 tabular-nums">
               Risk / 100
             </span>
+            <div
+              className="mt-1 h-1.5 w-[76px] bg-slate-200 dark:bg-slate-800 overflow-hidden"
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={settings.enabled ? Math.max(0, Math.min(100, assessment?.score ?? 0)) : 0}
+              aria-label="Risk score gauge"
+            >
+              <div
+                className={`h-full transition-[width,background-color] duration-500 ease-out ${mood.bar}`}
+                style={{
+                  width: settings.enabled
+                    ? `${Math.max(0, Math.min(100, assessment?.score ?? 0))}%`
+                    : '0%',
+                }}
+              />
+            </div>
           </div>
         </div>
 
@@ -597,6 +622,7 @@ export function PopupApp({
             settings={settings}
             onUpdate={handleUpdateSettings}
             onClearCache={handleClearCache}
+            onOpenFullRules={onOpenFullRules}
           />
         ) : activeTab === 'ai' ? (
           <div className="p-3.5 space-y-3 lg-enter">
@@ -886,15 +912,56 @@ export function PopupApp({
         </div>
       )}
 
-      {/* Compact Free-Tier / Cloud Sync Indicator */}
+      {/* Compact User Profile / Free-Tier Indicator */}
       {accountStatus && (
-        <div className="border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 px-3.5 py-1.5 flex items-center justify-between gap-2 font-mono text-[10px]">
+        <div className="border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 px-3.5 py-2 flex items-center justify-between gap-2">
           {accountStatus.isSignedIn ? (
-            <span className="font-bold text-emerald-700 dark:text-emerald-400">
-              Unlimited · Cloud Synced
-            </span>
-          ) : (
             <>
+              <div className="flex items-center gap-2 min-w-0">
+                {accountStatus.photoURL ? (
+                  <img
+                    src={accountStatus.photoURL}
+                    alt=""
+                    referrerPolicy="no-referrer"
+                    className="w-6 h-6 border border-slate-950 dark:border-slate-600 object-cover shrink-0"
+                  />
+                ) : (
+                  <span className="w-6 h-6 border border-slate-950 dark:border-slate-600 bg-indigo-600 text-white font-mono text-[10px] font-bold flex items-center justify-center shrink-0 uppercase">
+                    {(accountStatus.displayName || accountStatus.email || 'U').slice(0, 1)}
+                  </span>
+                )}
+                <div className="min-w-0 leading-tight">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[11px] font-bold text-slate-950 dark:text-white truncate">
+                      {accountStatus.displayName || 'Signed in'}
+                    </span>
+                    <span className="border border-emerald-400 bg-emerald-100 text-emerald-900 dark:bg-emerald-500/20 dark:text-emerald-300 dark:border-emerald-500/40 px-1 font-mono text-[8px] font-bold uppercase shrink-0">
+                      Synced
+                    </span>
+                  </div>
+                  <div className="font-mono text-[9px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
+                    {accountStatus.email ? `${accountStatus.email}` : 'Unlimited scans'}
+                    {typeof accountStatus.totalScans === 'number'
+                      ? ` · ${accountStatus.totalScans} scans`
+                      : ''}
+                    {typeof accountStatus.rulesCount === 'number'
+                      ? ` · ${accountStatus.rulesCount} rules`
+                      : ''}
+                  </div>
+                </div>
+              </div>
+              {accountStatus.onSignOutClick && (
+                <button
+                  type="button"
+                  onClick={accountStatus.onSignOutClick}
+                  className="font-mono text-[9px] font-bold uppercase text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer shrink-0"
+                >
+                  Out
+                </button>
+              )}
+            </>
+          ) : (
+            <div className="w-full flex items-center justify-between gap-2 font-mono text-[10px]">
               <span className="text-slate-600 dark:text-slate-300 tabular-nums">
                 {accountStatus.remainingFreeUses}/{accountStatus.freeLimit} free checks left
               </span>
@@ -905,7 +972,7 @@ export function PopupApp({
               >
                 Sign in
               </button>
-            </>
+            </div>
           )}
         </div>
       )}

@@ -1,36 +1,62 @@
 import { useState } from 'react';
 import { Eye, EyeOff, Plus, Trash2 } from 'lucide-react';
 import { LinkGuardSettings, Sensitivity } from '../types/linkguard';
-import { normalizeDomainEntry } from '../engine/riskEngine';
+import { validateDomainPattern } from '../engine/riskEngine';
+
+const MAX_RULES_PER_LIST = 50;
 
 interface SettingsPanelProps {
   settings: LinkGuardSettings;
   onUpdate: (partial: Partial<LinkGuardSettings>) => void;
   onClearCache: () => void;
+  onOpenFullRules?: () => void;
 }
 
-export function SettingsPanel({ settings, onUpdate, onClearCache }: SettingsPanelProps) {
+export function SettingsPanel({
+  settings,
+  onUpdate,
+  onClearCache,
+  onOpenFullRules,
+}: SettingsPanelProps) {
   const [newAllow, setNewAllow] = useState('');
   const [newBlock, setNewBlock] = useState('');
+  const [allowError, setAllowError] = useState<string | null>(null);
+  const [blockError, setBlockError] = useState<string | null>(null);
   const [showKey, setShowKey] = useState(false);
   const [cacheCleared, setCacheCleared] = useState(false);
 
   const addAllow = () => {
-    const cleaned = normalizeDomainEntry(newAllow);
-    if (!cleaned) return;
-    const allowList = Array.from(new Set([...settings.allowList, cleaned]));
-    const blockList = settings.blockList.filter((d) => d !== cleaned);
+    const check = validateDomainPattern(newAllow);
+    if (!check.valid) {
+      setAllowError(check.error ?? 'Invalid pattern.');
+      return;
+    }
+    if (settings.allowList.length >= MAX_RULES_PER_LIST && !settings.allowList.includes(check.normalized)) {
+      setAllowError(`Max ${MAX_RULES_PER_LIST} allowlist rules reached.`);
+      return;
+    }
+    const allowList = Array.from(new Set([...settings.allowList, check.normalized]));
+    const blockList = settings.blockList.filter((d) => d !== check.normalized);
     onUpdate({ allowList, blockList });
     setNewAllow('');
+    setAllowError(null);
   };
 
   const addBlock = () => {
-    const cleaned = normalizeDomainEntry(newBlock);
-    if (!cleaned) return;
-    const blockList = Array.from(new Set([...settings.blockList, cleaned]));
-    const allowList = settings.allowList.filter((d) => d !== cleaned);
+    const check = validateDomainPattern(newBlock);
+    if (!check.valid) {
+      setBlockError(check.error ?? 'Invalid pattern.');
+      return;
+    }
+    if (settings.blockList.length >= MAX_RULES_PER_LIST && !settings.blockList.includes(check.normalized)) {
+      setBlockError(`Max ${MAX_RULES_PER_LIST} blocklist rules reached.`);
+      return;
+    }
+    const blockList = Array.from(new Set([...settings.blockList, check.normalized]));
+    const allowList = settings.allowList.filter((d) => d !== check.normalized);
     onUpdate({ allowList, blockList });
     setNewBlock('');
+    setBlockError(null);
   };
 
   const handleClearCache = () => {
@@ -129,43 +155,67 @@ export function SettingsPanel({ settings, onUpdate, onClearCache }: SettingsPane
 
       {/* Allow List */}
       <div className="px-3.5 py-3 space-y-2">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <span className="font-mono text-[11px] font-bold uppercase tracking-wide text-slate-700 dark:text-slate-300">
             Allow List
           </span>
-          <span className="font-mono text-[10px] tabular-nums text-slate-500">
-            {settings.allowList.length} saved
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="font-mono text-[10px] tabular-nums text-slate-500">
+              {settings.allowList.length}/{MAX_RULES_PER_LIST}
+            </span>
+            {onOpenFullRules && (
+              <button
+                type="button"
+                onClick={onOpenFullRules}
+                className="font-mono text-[9px] font-bold uppercase text-indigo-600 dark:text-sky-400 hover:underline cursor-pointer"
+              >
+                Manage →
+              </button>
+            )}
+          </div>
         </div>
         <div className="flex border border-slate-300 dark:border-slate-700">
           <input
             type="text"
             value={newAllow}
-            onChange={(e) => setNewAllow(e.target.value)}
+            onChange={(e) => {
+              setNewAllow(e.target.value);
+              if (allowError) setAllowError(null);
+            }}
             onKeyDown={(e) => e.key === 'Enter' && addAllow()}
-            placeholder="example.com"
+            placeholder="*.example.com"
             className="flex-1 min-w-0 bg-white dark:bg-slate-900 px-2.5 py-1.5 font-mono text-xs placeholder:text-slate-400 focus:outline-none"
           />
           <button
             type="button"
             onClick={addAllow}
             className="inline-flex items-center justify-center border-l border-slate-300 dark:border-slate-700 bg-emerald-500 px-2.5 text-slate-950 hover:bg-emerald-400 cursor-pointer shrink-0 transition-colors"
-            aria-label="Add trusted domain"
+            aria-label="Add trusted domain or wildcard"
           >
             <Plus className="w-3.5 h-3.5" />
           </button>
         </div>
+        {allowError && (
+          <p className="text-[10px] font-semibold text-rose-600 dark:text-rose-400">{allowError}</p>
+        )}
         {settings.allowList.length > 0 && (
           <ul className="divide-y divide-slate-200 dark:divide-slate-800 border-t border-slate-200 dark:border-slate-800">
             {settings.allowList.map((domain) => (
-              <li key={domain} className="flex items-center justify-between py-1.5 text-xs">
-                <span className="font-mono font-medium truncate">{domain}</span>
+              <li key={domain} className="flex items-center justify-between gap-2 py-1.5 text-xs">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  {domain.includes('*') && (
+                    <span className="border border-emerald-400 bg-emerald-100 text-emerald-900 dark:bg-emerald-500/20 dark:text-emerald-200 px-1 font-mono text-[9px] font-bold shrink-0">
+                      *
+                    </span>
+                  )}
+                  <span className="font-mono font-medium truncate">{domain}</span>
+                </div>
                 <button
                   type="button"
                   onClick={() =>
                     onUpdate({ allowList: settings.allowList.filter((d) => d !== domain) })
                   }
-                  className="text-slate-400 hover:text-rose-500 p-0.5 cursor-pointer"
+                  className="text-slate-400 hover:text-rose-500 p-0.5 cursor-pointer shrink-0"
                   aria-label={`Remove ${domain}`}
                 >
                   <Trash2 className="w-3.5 h-3.5" />
@@ -178,43 +228,56 @@ export function SettingsPanel({ settings, onUpdate, onClearCache }: SettingsPane
 
       {/* Block List */}
       <div className="px-3.5 py-3 space-y-2">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <span className="font-mono text-[11px] font-bold uppercase tracking-wide text-slate-700 dark:text-slate-300">
             Block List
           </span>
           <span className="font-mono text-[10px] tabular-nums text-slate-500">
-            {settings.blockList.length} saved
+            {settings.blockList.length}/{MAX_RULES_PER_LIST}
           </span>
         </div>
         <div className="flex border border-slate-300 dark:border-slate-700">
           <input
             type="text"
             value={newBlock}
-            onChange={(e) => setNewBlock(e.target.value)}
+            onChange={(e) => {
+              setNewBlock(e.target.value);
+              if (blockError) setBlockError(null);
+            }}
             onKeyDown={(e) => e.key === 'Enter' && addBlock()}
-            placeholder="suspicious-site.xyz"
+            placeholder="*.xyz or phish-*.top"
             className="flex-1 min-w-0 bg-white dark:bg-slate-900 px-2.5 py-1.5 font-mono text-xs placeholder:text-slate-400 focus:outline-none"
           />
           <button
             type="button"
             onClick={addBlock}
             className="inline-flex items-center justify-center border-l border-slate-300 dark:border-slate-700 bg-rose-500 px-2.5 text-white hover:bg-rose-400 cursor-pointer shrink-0 transition-colors"
-            aria-label="Add blocked domain"
+            aria-label="Add blocked domain or wildcard"
           >
             <Plus className="w-3.5 h-3.5" />
           </button>
         </div>
+        {blockError && (
+          <p className="text-[10px] font-semibold text-rose-600 dark:text-rose-400">{blockError}</p>
+        )}
         {settings.blockList.length > 0 && (
           <ul className="divide-y divide-slate-200 dark:divide-slate-800 border-t border-slate-200 dark:border-slate-800">
             {settings.blockList.map((domain) => (
-              <li key={domain} className="flex items-center justify-between py-1.5 text-xs">
-                <span className="font-mono font-medium truncate">{domain}</span>
+              <li key={domain} className="flex items-center justify-between gap-2 py-1.5 text-xs">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  {domain.includes('*') && (
+                    <span className="border border-rose-400 bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-200 px-1 font-mono text-[9px] font-bold shrink-0">
+                      *
+                    </span>
+                  )}
+                  <span className="font-mono font-medium truncate">{domain}</span>
+                </div>
                 <button
                   type="button"
                   onClick={() =>
                     onUpdate({ blockList: settings.blockList.filter((d) => d !== domain) })
                   }
-                  className="text-slate-400 hover:text-rose-500 p-0.5 cursor-pointer"
+                  className="text-slate-400 hover:text-rose-500 p-0.5 cursor-pointer shrink-0"
                   aria-label={`Remove ${domain}`}
                 >
                   <Trash2 className="w-3.5 h-3.5" />

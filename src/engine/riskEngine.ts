@@ -119,17 +119,163 @@ export function sanitizeExternalUrl(raw: string): string | null {
   }
 }
 
+export interface DomainPatternValidation {
+  valid: boolean;
+  normalized: string;
+  isWildcard: boolean;
+  error?: string;
+}
+
+export function validateDomainPattern(entry: string): DomainPatternValidation {
+  const raw = entry.trim().toLowerCase();
+  if (!raw) {
+    return { valid: false, normalized: '', isWildcard: false, error: 'Enter a domain or wildcard pattern.' };
+  }
+
+  // Strip protocol, path, query, hash, and port while preserving wildcard characters
+  let cleaned = raw.replace(/^[a-z][a-z0-9+.-]*:\/\//, '');
+  cleaned = cleaned.split(/[/?#]/)[0] ?? '';
+  cleaned = cleaned.replace(/:\d+$/, '');
+  cleaned = cleaned.replace(/\.$/, '');
+
+  // Collapse repeated wildcards like **.example.com -> *.example.com
+  cleaned = cleaned.replace(/\*+/g, '*');
+
+  if (!cleaned) {
+    return { valid: false, normalized: '', isWildcard: false, error: 'Enter a valid domain name.' };
+  }
+
+  if (cleaned.length > 120) {
+    return { valid: false, normalized: '', isWildcard: cleaned.includes('*'), error: 'Pattern must be 120 characters or fewer.' };
+  }
+
+  if (/\s/.test(cleaned)) {
+    return { valid: false, normalized: '', isWildcard: cleaned.includes('*'), error: 'Patterns cannot contain spaces.' };
+  }
+
+  const isWildcard = cleaned.includes('*');
+
+  if (!/^[a-z0-9.*-]+$/.test(cleaned)) {
+    return {
+      valid: false,
+      normalized: '',
+      isWildcard,
+      error: 'Use only letters, numbers, dots, hyphens, and * wildcards.',
+    };
+  }
+
+  if (cleaned.includes('..') || cleaned.startsWith('.') || cleaned.endsWith('.')) {
+    return {
+      valid: false,
+      normalized: '',
+      isWildcard,
+      error: 'Check leading, trailing, or consecutive dots.',
+    };
+  }
+
+  const labels = cleaned.split('.');
+  const hasLiteralChar = cleaned.replace(/[.*-]/g, '').length >= 2;
+  if (!hasLiteralChar) {
+    return {
+      valid: false,
+      normalized: '',
+      isWildcard,
+      error: 'Pattern is too broad (must include at least 2 letters or digits).',
+    };
+  }
+
+  if (isWildcard) {
+    if (labels.length < 2) {
+      return {
+        valid: false,
+        normalized: '',
+        isWildcard,
+        error: 'Include a dot or TLD, e.g. *.example.com or *.xyz.',
+      };
+    }
+    if (labels.every((l) => l === '*')) {
+      return {
+        valid: false,
+        normalized: '',
+        isWildcard,
+        error: 'Wildcard cannot match every domain on the web.',
+      };
+    }
+    return { valid: true, normalized: cleaned, isWildcard: true };
+  }
+
+  if (labels.length < 2) {
+    return {
+      valid: false,
+      normalized: '',
+      isWildcard: false,
+      error: 'Include a TLD such as example.com or *.xyz.',
+    };
+  }
+
+  const { rootDomain } = extractDomainParts(cleaned);
+  return { valid: true, normalized: rootDomain || cleaned, isWildcard: false };
+}
+
 export function normalizeDomainEntry(entry: string): string {
+  const result = validateDomainPattern(entry);
+  if (result.valid) return result.normalized;
   const trimmed = entry.trim().toLowerCase();
   if (!trimmed) return '';
+  if (trimmed.includes('*')) {
+    return trimmed
+      .replace(/^[a-z][a-z0-9+.-]*:\/\//, '')
+      .split(/[/?#]/)[0]
+      .replace(/:\d+$/, '')
+      .replace(/\*+/g, '*')
+      .slice(0, 120);
+  }
   try {
     const withProto = trimmed.includes('://') ? trimmed : `https://${trimmed}`;
     const u = new URL(withProto);
     const { rootDomain } = extractDomainParts(u.hostname);
     return rootDomain || u.hostname;
   } catch {
-    return trimmed.replace(/^www\./, '').split('/')[0];
+    return trimmed.replace(/^www\./, '').split('/')[0].slice(0, 120);
   }
+}
+
+function escapeRegexLiteral(text: string): string {
+  return text.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function matchesDomainPattern(
+  pattern: string,
+  hostname: string,
+  rootDomain?: string
+): boolean {
+  const p = pattern.trim().toLowerCase();
+  const host = hostname.trim().toLowerCase().replace(/\.$/, '');
+  const root = (rootDomain ?? '').trim().toLowerCase().replace(/\.$/, '');
+  if (!p || !host) return false;
+
+  // Exact match (no wildcard)
+  if (!p.includes('*')) {
+    return host === p || root === p || host.endsWith(`.${p}`);
+  }
+
+  // Ergonomic "*.example.com" rule matches both subdomains and apex "example.com"
+  if (p.startsWith('*.')) {
+    const suffix = p.slice(2);
+    if (suffix && !suffix.includes('*')) {
+      return host === suffix || root === suffix || host.endsWith(`.${suffix}`);
+    }
+  }
+
+  const regexStr = `^${escapeRegexLiteral(p).replace(/\*/g, '.*')}$`;
+  let re: RegExp;
+  try {
+    re = new RegExp(regexStr, 'i');
+  } catch {
+    return false;
+  }
+
+  return re.test(host) || (root ? re.test(root) : false);
 }
 
 export function parseDomainInfo(rawUrl: string): DomainInfo {
@@ -281,9 +427,15 @@ export function evaluateRisk(input: EvaluateInput): RiskAssessment {
   const now = Date.now();
   const factor = sensitivityFactor(settings.sensitivity);
 
-  // Override checks: Allow / Block lists in local storage
-  const isAllowListed = settings.allowList.some((d) => normalizeDomainEntry(d) === root);
-  const isBlockListed = settings.blockList.some((d) => normalizeDomainEntry(d) === root);
+  // Override checks: Allow / Block lists (supports exact & wildcard patterns)
+  const matchedAllowRule = settings.allowList.find((d) =>
+    matchesDomainPattern(d, domainInfo.decodedHostname, root)
+  );
+  const matchedBlockRule = settings.blockList.find((d) =>
+    matchesDomainPattern(d, domainInfo.decodedHostname, root)
+  );
+  const isAllowListed = Boolean(matchedAllowRule);
+  const isBlockListed = Boolean(matchedBlockRule);
 
   // ── Layer 1: URL & Domain Guard ─────────────────────────────────────────
   if (domainInfo.hasUserinfoAt) {
@@ -634,31 +786,37 @@ export function evaluateRisk(input: EvaluateInput): RiskAssessment {
   score = Math.max(0, Math.min(100, Math.round(score)));
 
   let overrideStatus: RiskAssessment['overrideStatus'] = null;
-  if (isBlockListed) {
+  if (isBlockListed && matchedBlockRule) {
     score = 100;
     overrideStatus = 'blocklisted';
     signals.unshift({
       id: 'override-blocked',
       layer: 1,
       category: 'url',
-      title: 'Blocked by your personal Block List',
-      detail: `${domainInfo.rootDomain} is explicitly blocked in LinkGuard settings.`,
+      title: matchedBlockRule.includes('*')
+        ? `Blocked by wildcard rule "${matchedBlockRule}"`
+        : 'Blocked by your personal Block List',
+      detail: `${domainInfo.decodedHostname} matched rule "${matchedBlockRule}" in your Block List.`,
       scoreImpact: 100,
       severity: 'high',
       timestamp: now,
+      evidence: matchedBlockRule,
     });
-  } else if (isAllowListed) {
+  } else if (isAllowListed && matchedAllowRule) {
     score = 0;
     overrideStatus = 'allowlisted';
     signals.unshift({
       id: 'override-allowed',
       layer: 1,
       category: 'url',
-      title: 'Trusted in your personal Allow List',
-      detail: `You chose to trust ${domainInfo.rootDomain}. Alerts are muted for this domain.`,
+      title: matchedAllowRule.includes('*')
+        ? `Trusted by wildcard rule "${matchedAllowRule}"`
+        : 'Trusted in your personal Allow List',
+      detail: `${domainInfo.decodedHostname} matched rule "${matchedAllowRule}" in your Allow List. Alerts are muted.`,
       scoreImpact: 0,
       severity: 'info',
       timestamp: now,
+      evidence: matchedAllowRule,
     });
   }
 

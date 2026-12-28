@@ -44,6 +44,7 @@ import { MessageScanner } from './components/MessageScanner';
 import { AuthGateModal } from './components/AuthGateModal';
 import { HistoryLogsView } from './components/HistoryLogsView';
 import { HowToUseView } from './components/HowToUseView';
+import { DomainRulesManager } from './components/DomainRulesManager';
 import { useAuth } from './context/AuthContext';
 import {
   ActiveFilters,
@@ -67,7 +68,7 @@ import {
   upsertCloudHeatmapBucket,
 } from './firebase/userStore';
 
-type ActiveTab = 'popup' | 'scam' | 'history' | 'warning' | 'setup' | 'guide';
+type ActiveTab = 'popup' | 'scam' | 'rules' | 'history' | 'warning' | 'setup' | 'guide';
 
 export default function App() {
   const {
@@ -664,15 +665,20 @@ export default function App() {
             LinkGuard
           </a>
 
-          <nav className="hidden md:flex items-center gap-4 text-sm font-semibold text-slate-600 dark:text-slate-400">
+          <nav className="hidden md:flex items-center gap-6 text-sm font-semibold text-slate-600 dark:text-slate-400">
             {(
               [
                 { id: 'popup', label: 'Live Popup' },
                 { id: 'scam', label: 'Scam Check' },
+                {
+                  id: 'rules',
+                  label:
+                    settings.blockList.length + settings.allowList.length > 0
+                      ? `Rules (${settings.blockList.length + settings.allowList.length})`
+                      : 'Rules',
+                },
                 { id: 'history', label: user ? `History (${cloudScanHistory.length})` : 'History' },
                 { id: 'warning', label: 'Warning' },
-                { id: 'guide', label: 'How to Use' },
-                { id: 'setup', label: 'Setup' },
               ] as const
             ).map((item) => (
               <button
@@ -733,15 +739,14 @@ export default function App() {
         </div>
 
         {/* Mobile nav */}
-        <div className="md:hidden grid grid-cols-6 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1120]">
+        <div className="md:hidden grid grid-cols-5 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1120]">
           {(
             [
               { id: 'popup', label: 'Popup' },
               { id: 'scam', label: 'AI' },
+              { id: 'rules', label: 'Rules' },
               { id: 'history', label: 'Logs' },
               { id: 'warning', label: 'Alert' },
-              { id: 'guide', label: 'Guide' },
-              { id: 'setup', label: 'Setup' },
             ] as const
           ).map((item) => (
             <button
@@ -1012,13 +1017,20 @@ export default function App() {
                   isSignedIn: Boolean(user),
                   remainingFreeUses,
                   freeLimit,
+                  displayName: user?.displayName,
+                  email: user?.email,
+                  photoURL: user?.photoURL,
+                  totalScans: cloudTotalScans,
+                  rulesCount: settings.allowList.length + settings.blockList.length,
                   onSignInClick: () => openLoginModal(),
+                  onSignOutClick: signOutUser,
                 }}
                 onPreviewSettingsChange={handleSettingsChange}
                 onPreviewTrust={handleTrust}
                 onPreviewBlock={handleBlock}
                 onPreviewDeepScan={handleDeepScan}
                 onPreviewClearCache={clearAssessmentCache}
+                onOpenFullRules={() => navigateToTab('rules')}
               />
 
               {assessment.score >= 70 && (
@@ -1039,6 +1051,20 @@ export default function App() {
           <MessageScanner
             onBeforeScan={() => requireQuota('run unlimited AI message checks')}
             onScanComplete={handleMessageScanSaved}
+          />
+        )}
+
+        {/* ── TAB 3: Custom Wildcard Domain Rules Manager ── */}
+        {activeTab === 'rules' && (
+          <DomainRulesManager
+            settings={settings}
+            isSignedIn={Boolean(user)}
+            onUpdateLists={(allowList, blockList, logEntry) => {
+              void handleSettingsChange({ allowList, blockList });
+              if (logEntry) {
+                void persistLog(logEntry);
+              }
+            }}
           />
         )}
 
@@ -1164,7 +1190,7 @@ export default function App() {
       <footer className="mt-10 border-t border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0B1120]">
         <div className="max-w-[1200px] mx-auto px-5 sm:px-6 py-10 grid grid-cols-1 md:grid-cols-12 gap-8">
           {/* Brand Column */}
-          <div className="md:col-span-5 space-y-3">
+          <div className="md:col-span-6 space-y-3">
             <button
               type="button"
               onClick={() => navigateToTab('popup')}
@@ -1173,46 +1199,33 @@ export default function App() {
               <PixelShieldMark size={22} />
               LinkGuard
             </button>
-            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed max-w-sm">
+            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed max-w-md">
               Real-time Manifest V3 protection against phishing, Unicode homograph domains, clickjacking overlays, risky downloads, and social-engineering scams.
             </p>
-            <div className="flex items-center gap-2 pt-1 font-mono text-[10px] font-bold uppercase">
+            <div className="flex flex-wrap items-center gap-2 pt-1 font-mono text-[10px] font-bold uppercase">
               <span className="border border-emerald-300 bg-emerald-50 text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/40 px-2 py-0.5">
                 3 Defense Layers
               </span>
               <span className="border border-indigo-300 bg-indigo-50 text-indigo-800 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/40 px-2 py-0.5">
                 Manifest V3
               </span>
+              <a
+                href="https://github.com/vishal11u/LinkGuard"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 border border-slate-950 dark:border-slate-500 bg-slate-950 dark:bg-white text-white dark:text-slate-950 hover:bg-indigo-600 dark:hover:bg-sky-400 px-2.5 py-0.5 transition-colors"
+              >
+                <svg
+                  className="w-3.5 h-3.5 shrink-0"
+                  viewBox="0 0 24 24"
+                  fill="currentColor"
+                  aria-hidden="true"
+                >
+                  <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
+                </svg>
+                Contribute on GitHub
+              </a>
             </div>
-          </div>
-
-          {/* Product Links */}
-          <div className="md:col-span-2 space-y-2.5">
-            <h3 className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Product
-            </h3>
-            <ul className="space-y-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
-              <li>
-                <button type="button" onClick={() => navigateToTab('popup')} className="hover:text-indigo-600 dark:hover:text-sky-400 cursor-pointer">
-                  Live Popup
-                </button>
-              </li>
-              <li>
-                <button type="button" onClick={() => navigateToTab('scam')} className="hover:text-indigo-600 dark:hover:text-sky-400 cursor-pointer">
-                  AI Scam Check
-                </button>
-              </li>
-              <li>
-                <button type="button" onClick={() => navigateToTab('history')} className="hover:text-indigo-600 dark:hover:text-sky-400 cursor-pointer">
-                  History &amp; Logs
-                </button>
-              </li>
-              <li>
-                <button type="button" onClick={() => navigateToTab('warning')} className="hover:text-indigo-600 dark:hover:text-sky-400 cursor-pointer">
-                  Warning Page
-                </button>
-              </li>
-            </ul>
           </div>
 
           {/* Resources Links */}
@@ -1222,25 +1235,20 @@ export default function App() {
             </h3>
             <ul className="space-y-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
               <li>
-                <button type="button" onClick={() => navigateToTab('guide')} className="font-bold text-indigo-700 dark:text-sky-400 hover:underline cursor-pointer">
-                  How to Use Guide →
+                <button type="button" onClick={() => navigateToTab('guide')} className="hover:text-indigo-600 dark:hover:text-sky-400 cursor-pointer">
+                  How to Use
                 </button>
               </li>
               <li>
                 <button type="button" onClick={() => navigateToTab('setup')} className="hover:text-indigo-600 dark:hover:text-sky-400 cursor-pointer">
-                  Chrome Extension Setup
+                  Setup
                 </button>
-              </li>
-              <li>
-                <span className="text-slate-500 dark:text-slate-400 font-mono text-[11px]">
-                  README.md included in repo
-                </span>
               </li>
             </ul>
           </div>
 
           {/* Account Links */}
-          <div className="md:col-span-2 space-y-2.5">
+          <div className="md:col-span-3 space-y-2.5">
             <h3 className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
               Account
             </h3>
@@ -1268,11 +1276,6 @@ export default function App() {
                   </li>
                 </>
               )}
-              <li>
-                <button type="button" onClick={toggleTheme} className="hover:text-indigo-600 dark:hover:text-sky-400 cursor-pointer">
-                  Switch to {darkMode ? 'Light' : 'Dark'} Mode
-                </button>
-              </li>
             </ul>
           </div>
         </div>

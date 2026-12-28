@@ -1,3 +1,5 @@
+import { useEffect, useRef, useState } from 'react';
+
 // Crisp offline SVG pixel-matrix digits (5×7 bitmap), fresh 2027 shield mark,
 // pixel warning shield, and vibrant multi-color checkerboard accent strip.
 
@@ -21,6 +23,8 @@ interface PixelScoreProps {
   pixelSize?: number;
   color?: string;
   className?: string;
+  animate?: boolean;
+  durationMs?: number;
 }
 
 export function PixelScore({
@@ -29,9 +33,72 @@ export function PixelScore({
   pixelSize = 6,
   color = 'currentColor',
   className = '',
+  animate = true,
+  durationMs = 520,
 }: PixelScoreProps) {
-  const clamped = Math.max(0, Math.min(100, Math.round(value)));
-  const text = paused ? '--' : clamped < 10 ? `0${clamped}` : String(clamped);
+  const target = Math.max(0, Math.min(100, Math.round(value)));
+  const [displayValue, setDisplayValue] = useState<number>(target);
+  const currentRef = useRef<number>(target);
+  const rafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+
+    if (paused) {
+      return;
+    }
+
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+
+    const startVal = currentRef.current;
+    if (!animate || prefersReducedMotion || startVal === target) {
+      currentRef.current = target;
+      setDisplayValue(target);
+      return;
+    }
+
+    // Scale duration slightly by distance so small deltas feel snappy
+    const delta = Math.abs(target - startVal);
+    const effectiveDuration = Math.max(220, Math.min(durationMs, 180 + delta * 5.2));
+    const startTime = performance.now();
+
+    const tick = (now: number) => {
+      const elapsed = now - startTime;
+      const progress = Math.min(1, elapsed / effectiveDuration);
+      const eased = 1 - Math.pow(1 - progress, 3); // ease-out cubic
+      const next = Math.round(startVal + (target - startVal) * eased);
+
+      if (next !== currentRef.current) {
+        currentRef.current = next;
+        setDisplayValue(next);
+      }
+
+      if (progress < 1) {
+        rafRef.current = requestAnimationFrame(tick);
+      } else {
+        currentRef.current = target;
+        setDisplayValue(target);
+        rafRef.current = null;
+      }
+    };
+
+    rafRef.current = requestAnimationFrame(tick);
+
+    return () => {
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, [target, paused, animate, durationMs]);
+
+  const shown = paused ? 0 : displayValue;
+  const text = paused ? '--' : shown < 10 ? `0${shown}` : String(shown);
   const chars = text.split('');
   const digitCols = 5;
   const digitRows = 7;
@@ -47,7 +114,7 @@ export function PixelScore({
       viewBox={`0 0 ${totalCols} ${digitRows}`}
       shapeRendering="crispEdges"
       role="img"
-      aria-label={paused ? 'Score paused' : `Risk score ${clamped} out of 100`}
+      aria-label={paused ? 'Score paused' : `Risk score ${target} out of 100`}
       className={className}
     >
       {chars.map((ch, charIdx) => {
@@ -64,6 +131,7 @@ export function PixelScore({
                 height={0.94}
                 rx={0.14}
                 fill={color}
+                style={{ transition: 'fill 260ms ease' }}
               />
             ) : null
           )
