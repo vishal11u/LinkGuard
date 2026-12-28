@@ -3,6 +3,7 @@
 // badge updates, notifications, 24h TTL caching, and declarativeNetRequest block rules.
 
 import { evaluateRisk, inspectDownloadFilename, normalizeDomainEntry } from '../engine/riskEngine';
+import { compileBlockListDnrRules } from '../engine/dnrRules';
 import {
   clearAssessmentCache,
   fetchRdapDomainAge,
@@ -129,65 +130,12 @@ async function updateBadge(tabId: number, assessment: RiskAssessment | null, ena
   });
 }
 
-function escapeRegexForDnr(text: string): string {
-  return text.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function buildDnrCondition(pattern: string): chrome.declarativeNetRequest.Rule['condition'] | null {
-  const clean = normalizeDomainEntry(pattern);
-  if (!clean) return null;
-
-  // Exact domain rule
-  if (!clean.includes('*')) {
-    return {
-      urlFilter: `||${clean}^`,
-      resourceTypes: ['main_frame'],
-    };
-  }
-
-  // Leading subdomain wildcard "*.example.com" matches both apex & subdomains in DNR || syntax
-  if (clean.startsWith('*.')) {
-    const suffix = clean.slice(2);
-    if (suffix && !suffix.includes('*')) {
-      return {
-        urlFilter: `||${suffix}^`,
-        resourceTypes: ['main_frame'],
-      };
-    }
-  }
-
-  // General wildcard pattern (e.g., login-*.xyz, *bank*.top) translated to DNR regexFilter
-  const hostPattern = escapeRegexForDnr(clean).replace(/\*/g, '[a-z0-9.-]*');
-  return {
-    regexFilter: `^https?://([^/]*\\.)?${hostPattern}([:/?#]|$)`,
-    isUrlFilterCaseSensitive: false,
-    resourceTypes: ['main_frame'],
-  };
-}
-
 async function syncBlockListRules(blockList: string[]): Promise<void> {
   if (!chrome.declarativeNetRequest?.updateDynamicRules) return;
   try {
     const existing = await chrome.declarativeNetRequest.getDynamicRules();
     const removeRuleIds = existing.map((r) => r.id);
-    const addRules: chrome.declarativeNetRequest.Rule[] = [];
-
-    blockList.slice(0, 50).forEach((entry) => {
-      const normalized = normalizeDomainEntry(entry);
-      const condition = buildDnrCondition(normalized);
-      if (!normalized || !condition) return;
-      addRules.push({
-        id: 1000 + addRules.length,
-        priority: 1,
-        action: {
-          type: 'redirect' as const,
-          redirect: {
-            extensionPath: `/src/warning/warning.html?domain=${encodeURIComponent(normalized)}&reason=blocklist`,
-          },
-        },
-        condition,
-      });
-    });
+    const addRules = compileBlockListDnrRules(blockList, 1000);
 
     await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds, addRules });
   } catch {
