@@ -18,6 +18,7 @@ import { AiChatTurn, AiSiteBrief } from '../types/ai';
 import { evaluateRisk } from '../engine/riskEngine';
 import { getSettings, saveSettings, scanWithVirusTotal } from '../engine/storage';
 import { requestAiSiteBrief, streamAiAdvisorAnswer } from '../engine/aiClient';
+import { QuotaActionKind } from '../engine/deviceId';
 import { getRiskHeatmapData, HeatmapBucket, recordRiskSample } from '../engine/riskHistory';
 import { PixelAccentStrip, PixelScore, PixelShieldMark } from '../components/PixelAssets';
 import { RiskHeatmap } from '../components/RiskHeatmap';
@@ -38,7 +39,7 @@ interface PopupAppProps {
   darkMode?: boolean;
   heatmapFilterRiskOnly?: boolean;
   onHeatmapFilterChange?: (riskOnly: boolean) => void;
-  onRequireQuota?: (actionLabel: string) => boolean;
+  onRequireQuota?: (actionLabel: string, kind?: QuotaActionKind) => boolean | Promise<boolean>;
   onAiBriefComplete?: (assessment: RiskAssessment, brief: AiSiteBrief) => void;
   onAiQuestionComplete?: (question: string, assessment: RiskAssessment | null) => void;
   accountStatus?: {
@@ -317,7 +318,7 @@ export function PopupApp({
 
   const handleDeepScan = async () => {
     if (!assessment) return;
-    if (onRequireQuota && !onRequireQuota('run unlimited Deep Scans')) return;
+    if (onRequireQuota && !(await onRequireQuota('run unlimited Deep Scans', 'deep_scan'))) return;
     setDeepScanning(true);
     try {
       if (isControlled && onPreviewDeepScan) {
@@ -347,7 +348,7 @@ export function PopupApp({
 
   const handleRunAiBrief = async () => {
     if (!assessment || aiBriefLoading) return;
-    if (onRequireQuota && !onRequireQuota('use unlimited AI Site Explanations')) return;
+    if (onRequireQuota && !(await onRequireQuota('use unlimited AI Site Explanations', 'ai_brief'))) return;
     setActiveTab('ai');
     setAiBriefLoading(true);
     setAiError(null);
@@ -365,7 +366,7 @@ export function PopupApp({
   const handleAskAdvisor = async (promptText?: string) => {
     const q = (promptText ?? chatQuestion).trim();
     if (!q || chatStreaming) return;
-    if (onRequireQuota && !onRequireQuota('ask LinkGuard AI Advisor')) return;
+    if (onRequireQuota && !(await onRequireQuota('ask LinkGuard AI Advisor', 'ai_ask'))) return;
     setChatQuestion('');
     const userTurn: AiChatTurn = { id: `u-${Date.now()}`, role: 'user', text: q };
     const assistantId = `a-${Date.now() + 1}`;

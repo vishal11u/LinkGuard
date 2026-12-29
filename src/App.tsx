@@ -308,7 +308,7 @@ export default function App() {
   };
 
   const handleCustomUrlAnalyze = async (raw: string) => {
-    if (!requireQuota('run unlimited URL scans')) return;
+    if (!(await requireQuota('run unlimited URL scans', 'url_scan'))) return;
     setSelectedScenarioId('');
     setUrlInput(raw);
     setPageReport(undefined);
@@ -1086,7 +1086,7 @@ export default function App() {
             path="/scam-check"
             element={
               <MessageScanner
-                onBeforeScan={() => requireQuota('run unlimited AI message checks')}
+                onBeforeScan={() => requireQuota('run unlimited AI message checks', 'ai_message')}
                 onScanComplete={handleMessageScanSaved}
               />
             }

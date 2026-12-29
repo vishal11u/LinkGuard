@@ -6,11 +6,19 @@ import {
   signOut,
 } from 'firebase/auth';
 import { auth, googleProvider } from '../firebase/config';
+import { getOptionalApiBase } from '../engine/aiClient';
+import {
+  QUOTA_UPDATED_EVENT,
+  QuotaActionKind,
+  QuotaUpdatedDetail,
+  buildDeviceHeaders,
+} from '../engine/deviceId';
 
 export const FREE_USAGE_LIMIT = 5;
 const GUEST_USAGE_KEY = 'lg_guest_usage_count_v1';
+const AI_ACTIONS = new Set<QuotaActionKind>(['ai_brief', 'ai_message', 'ai_ask']);
 
-function readGuestUsage(): number {
+function readGuestUsageCache(): number {
   try {
     const raw = window.localStorage.getItem(GUEST_USAGE_KEY);
     const num = raw ? parseInt(raw, 10) : 0;
@@ -20,9 +28,10 @@ function readGuestUsage(): number {
   }
 }
 
-function writeGuestUsage(count: number): void {
+function writeGuestUsageCache(count: number): void {
   try {
-    window.localStorage.setItem(GUEST_USAGE_KEY, String(Math.max(0, count)));
+    const clamped = Math.min(Math.max(0, Math.floor(count)), FREE_USAGE_LIMIT);
+    window.localStorage.setItem(GUEST_USAGE_KEY, String(clamped));
   } catch {
     // ignore storage errors
   }
@@ -41,7 +50,8 @@ interface AuthContextValue {
   signingIn: boolean;
   openLoginModal: (reason?: string) => void;
   closeLoginModal: () => void;
-  requireQuota: (actionLabel?: string) => boolean;
+  refreshQuota: () => Promise<number>;
+  requireQuota: (actionLabel?: string, kind?: QuotaActionKind) => Promise<boolean>;
   signInWithGoogle: () => Promise<User | null>;
   signOutUser: () => Promise<void>;
 }
@@ -51,29 +61,20 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
-  const [guestUsageCount, setGuestUsageCount] = useState<number>(() => readGuestUsage());
+  const [guestUsageCount, setGuestUsageCount] = useState<number>(() => readGuestUsageCache());
   const [loginModalOpen, setLoginModalOpen] = useState(false);
   const [loginReason, setLoginReason] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState(false);
 
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
-      setUser(nextUser);
-      setAuthReady(true);
-      if (nextUser) {
-        setLoginModalOpen(false);
-        setLoginReason(null);
-        setAuthError(null);
-      }
+  const syncUsedCount = useCallback((used: number, preferHigher = false) => {
+    const normalized = Math.min(Math.max(0, Math.floor(used)), FREE_USAGE_LIMIT);
+    setGuestUsageCount((prev) => {
+      const next = preferHigher ? Math.max(prev, normalized) : normalized;
+      writeGuestUsageCache(next);
+      return next;
     });
-    return unsubscribe;
   }, []);
-
-  const remainingFreeUses = user
-    ? Infinity
-    : Math.max(0, FREE_USAGE_LIMIT - guestUsageCount);
-  const isLimitReached = !user && guestUsageCount >= FREE_USAGE_LIMIT;
 
   const openLoginModal = useCallback((reason?: string) => {
     setAuthError(null);
@@ -86,23 +87,153 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setAuthError(null);
   }, []);
 
-  const requireQuota = useCallback(
-    (actionLabel = 'continue scanning'): boolean => {
-      if (user) return true;
-      const current = readGuestUsage();
-      if (current >= FREE_USAGE_LIMIT) {
-        setGuestUsageCount(current);
+  const buildQuotaHeaders = useCallback(async (activeUser: User | null): Promise<Record<string, string>> => {
+    const deviceHeaders = await buildDeviceHeaders();
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      ...deviceHeaders,
+    };
+    if (activeUser) {
+      try {
+        const token = await activeUser.getIdToken();
+        if (token) headers.Authorization = `Bearer ${token}`;
+      } catch {
+        // treat as guest if token fails
+      }
+    }
+    return headers;
+  }, []);
+
+  const refreshQuota = useCallback(async (): Promise<number> => {
+    if (auth.currentUser) return 0;
+    const base = getOptionalApiBase();
+    if (base === null) {
+      return readGuestUsageCache();
+    }
+    try {
+      const headers = await buildQuotaHeaders(null);
+      const res = await fetch(`${base}/api/quota/status`, {
+        method: 'GET',
+        headers,
+        credentials: 'same-origin',
+        cache: 'no-store',
+      });
+      if (!res.ok) return readGuestUsageCache();
+      const data = await res.json();
+      if (data?.signedIn) return 0;
+      const serverUsed = Number(data?.used);
+      if (Number.isFinite(serverUsed) && serverUsed >= 0) {
+        const clamped = Math.min(Math.floor(serverUsed), FREE_USAGE_LIMIT);
+        syncUsedCount(clamped, false);
+        return clamped;
+      }
+    } catch {
+      // fall back to local cache when offline
+    }
+    return readGuestUsageCache();
+  }, [buildQuotaHeaders, syncUsedCount]);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
+      setUser(nextUser);
+      setAuthReady(true);
+      if (nextUser) {
+        setLoginModalOpen(false);
+        setLoginReason(null);
+        setAuthError(null);
+      } else {
+        void refreshQuota();
+      }
+    });
+    return unsubscribe;
+  }, [refreshQuota]);
+
+  useEffect(() => {
+    const onQuotaEvent = (evt: Event) => {
+      const detail = (evt as CustomEvent<QuotaUpdatedDetail>).detail;
+      if (!detail) return;
+      const computedUsed =
+        typeof detail.used === 'number'
+          ? detail.used
+          : typeof detail.remaining === 'number'
+          ? FREE_USAGE_LIMIT - detail.remaining
+          : FREE_USAGE_LIMIT;
+      syncUsedCount(computedUsed, true);
+      if (detail.exceeded) {
         openLoginModal(
-          `You have used all ${FREE_USAGE_LIMIT} free checks. Sign in with Google to ${actionLabel} with unlimited scans and cloud history.`
+          `You have used all ${FREE_USAGE_LIMIT} free checks on this device or browser. Sign in with Google for unlimited checks and cloud history.`
         );
+      }
+    };
+    window.addEventListener(QUOTA_UPDATED_EVENT, onQuotaEvent);
+    return () => window.removeEventListener(QUOTA_UPDATED_EVENT, onQuotaEvent);
+  }, [openLoginModal, syncUsedCount]);
+
+  const remainingFreeUses = user
+    ? Infinity
+    : Math.max(0, FREE_USAGE_LIMIT - guestUsageCount);
+  const isLimitReached = !user && guestUsageCount >= FREE_USAGE_LIMIT;
+
+  const requireQuota = useCallback(
+    async (actionLabel = 'continue scanning', kind: QuotaActionKind = 'url_scan'): Promise<boolean> => {
+      if (user) return true;
+
+      const limitMessage = `You have used all ${FREE_USAGE_LIMIT} free checks on this device or browser. Sign in with Google to ${actionLabel} with unlimited scans and cloud history.`;
+      const base = getOptionalApiBase();
+
+      // AI endpoints enforce and increment the exact same server quota atomically;
+      // check status here so we do not double-charge a guest check.
+      if (AI_ACTIONS.has(kind)) {
+        const used = base !== null ? await refreshQuota() : readGuestUsageCache();
+        if (used >= FREE_USAGE_LIMIT) {
+          syncUsedCount(FREE_USAGE_LIMIT, false);
+          openLoginModal(limitMessage);
+          return false;
+        }
+        return true;
+      }
+
+      if (base !== null) {
+        try {
+          const headers = await buildQuotaHeaders(null);
+          const res = await fetch(`${base}/api/quota/consume`, {
+            method: 'POST',
+            headers,
+            credentials: 'same-origin',
+            body: JSON.stringify({ action: kind }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (res.status === 402 || data?.code === 'GUEST_QUOTA_EXCEEDED') {
+            syncUsedCount(FREE_USAGE_LIMIT, false);
+            openLoginModal(limitMessage);
+            return false;
+          }
+          if (res.ok && typeof data?.used === 'number') {
+            syncUsedCount(data.used, false);
+            return true;
+          }
+          if (res.ok && data?.signedIn) {
+            return true;
+          }
+          if (res.status === 429) {
+            openLoginModal(data?.error || 'Too many guest checks right now. Sign in with Google to continue.');
+            return false;
+          }
+        } catch {
+          // fall back to local cache only if the server is completely unreachable
+        }
+      }
+
+      const current = readGuestUsageCache();
+      if (current >= FREE_USAGE_LIMIT) {
+        syncUsedCount(current, false);
+        openLoginModal(limitMessage);
         return false;
       }
-      const next = current + 1;
-      writeGuestUsage(next);
-      setGuestUsageCount(next);
+      syncUsedCount(current + 1, false);
       return true;
     },
-    [user, openLoginModal]
+    [user, buildQuotaHeaders, openLoginModal, refreshQuota, syncUsedCount]
   );
 
   const signInWithGoogle = useCallback(async (): Promise<User | null> => {
@@ -132,7 +263,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const signOutUser = useCallback(async () => {
     await signOut(auth);
     setUser(null);
-  }, []);
+    void refreshQuota();
+  }, [refreshQuota]);
 
   return (
     <AuthContext.Provider
@@ -149,6 +281,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         signingIn,
         openLoginModal,
         closeLoginModal,
+        refreshQuota,
         requireQuota,
         signInWithGoogle,
         signOutUser,

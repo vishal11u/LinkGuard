@@ -20,7 +20,7 @@ const SAMPLE_MESSAGES = [
 ];
 
 interface MessageScannerProps {
-  onBeforeScan?: () => boolean;
+  onBeforeScan?: () => boolean | Promise<boolean>;
   onScanComplete?: (message: string, result: AiMessageScanResult) => void;
 }
 
@@ -33,7 +33,7 @@ export function MessageScanner({ onBeforeScan, onScanComplete }: MessageScannerP
   const runScan = async (textOverride?: string) => {
     const target = (textOverride ?? message).trim();
     if (!target) return;
-    if (onBeforeScan && !onBeforeScan()) return;
+    if (onBeforeScan && !(await onBeforeScan())) return;
     setLoading(true);
     setError(null);
     try {

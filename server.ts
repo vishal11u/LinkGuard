@@ -11,13 +11,20 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT || 3000);
 const MODEL = 'gemini-helium';
-const FREE_GUEST_AI_LIMIT = 5;
+const FREE_GUEST_LIMIT = 5;
 const RATE_WINDOW_MS = 60_000;
-const GUEST_RATE_LIMIT = 15;
+const GUEST_RATE_LIMIT = 20;
+const QUOTA_CONSUME_RATE_LIMIT = 25;
 const AUTH_RATE_LIMIT = 40;
 const TOKEN_CACHE_TTL_MS = 5 * 60_000;
 const GUEST_COOKIE_NAME = 'lg_gid';
 const GUEST_HMAC_SECRET = process.env.GUEST_QUOTA_SECRET || crypto.randomBytes(32).toString('hex');
+const QUOTA_STORE_DIR = path.resolve(__dirname, '.runtime');
+const QUOTA_STORE_PATH = path.join(QUOTA_STORE_DIR, 'guest-quota.json');
+const MAX_QUOTA_KEYS = 10_000;
+const DEVICE_ID_RE = /^[A-Za-z0-9_-]{16,128}$/;
+const DEVICE_FP_RE = /^[a-f0-9]{32,128}$/i;
+const ALLOWED_QUOTA_ACTIONS = new Set(['url_scan', 'deep_scan', 'ai_brief', 'ai_message', 'ai_ask']);
 
 function loadFirebaseWebApiKey(): string {
   if (process.env.FIREBASE_WEB_API_KEY?.trim()) return process.env.FIREBASE_WEB_API_KEY.trim();
@@ -35,9 +42,71 @@ function loadFirebaseWebApiKey(): string {
 
 const FIREBASE_WEB_API_KEY = loadFirebaseWebApiKey();
 
+interface QuotaEntry {
+  used: number;
+  updatedAt: number;
+}
+
 const rateBuckets = new Map<string, number[]>();
-const guestUsageByKey = new Map<string, number>();
+const guestUsageByKey = new Map<string, QuotaEntry>();
 const verifiedTokenCache = new Map<string, { uid: string; expiresAt: number }>();
+
+function loadGuestQuotaStore(): void {
+  try {
+    if (!fs.existsSync(QUOTA_STORE_PATH)) return;
+    const raw = JSON.parse(fs.readFileSync(QUOTA_STORE_PATH, 'utf8')) as {
+      entries?: Record<string, { used?: unknown; updatedAt?: unknown }>;
+    };
+    if (!raw?.entries || typeof raw.entries !== 'object') return;
+    for (const [k, v] of Object.entries(raw.entries)) {
+      if (typeof k !== 'string' || !k.includes(':')) continue;
+      const used = Number(v?.used);
+      const updatedAt = Number(v?.updatedAt);
+      if (Number.isFinite(used) && used > 0) {
+        guestUsageByKey.set(k, {
+          used: Math.min(Math.floor(used), FREE_GUEST_LIMIT),
+          updatedAt: Number.isFinite(updatedAt) ? updatedAt : Date.now(),
+        });
+      }
+    }
+  } catch {
+    // ignore corrupted store and start fresh
+  }
+}
+
+let quotaSaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+function flushGuestQuotaStore(): void {
+  try {
+    if (guestUsageByKey.size > MAX_QUOTA_KEYS) {
+      const sorted = Array.from(guestUsageByKey.entries()).sort((a, b) => a[1].updatedAt - b[1].updatedAt);
+      const dropCount = guestUsageByKey.size - MAX_QUOTA_KEYS;
+      for (let i = 0; i < dropCount; i++) {
+        guestUsageByKey.delete(sorted[i][0]);
+      }
+    }
+    fs.mkdirSync(QUOTA_STORE_DIR, { recursive: true });
+    const payload = {
+      version: 1,
+      entries: Object.fromEntries(guestUsageByKey.entries()),
+    };
+    const tmpPath = `${QUOTA_STORE_PATH}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(payload), 'utf8');
+    fs.renameSync(tmpPath, QUOTA_STORE_PATH);
+  } catch {
+    // non-fatal; in-memory enforcement remains active
+  }
+}
+
+function scheduleGuestQuotaFlush(): void {
+  if (quotaSaveTimer) return;
+  quotaSaveTimer = setTimeout(() => {
+    quotaSaveTimer = null;
+    flushGuestQuotaStore();
+  }, 150);
+}
+
+loadGuestQuotaStore();
 
 function sha256(val: string): string {
   return crypto.createHash('sha256').update(val).digest('hex');
@@ -76,6 +145,72 @@ function verifyGuestCookie(raw: string | null): string | null {
   } catch {
     return null;
   }
+}
+
+function setGuestCookie(req: Request, res: Response, guestId: string): void {
+  const isSecure = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  const cookieAttrs = isSecure
+    ? 'Path=/; HttpOnly; SameSite=None; Secure; Partitioned'
+    : 'Path=/; HttpOnly; SameSite=Lax';
+  res.setHeader(
+    'Set-Cookie',
+    `${GUEST_COOKIE_NAME}=${encodeURIComponent(signGuestId(guestId))}; ${cookieAttrs}; Max-Age=${60 * 60 * 24 * 365}`
+  );
+}
+
+interface ResolvedGuestKeys {
+  ipKey: string;
+  cookieKey: string | null;
+  deviceIdKey: string | null;
+  fpKey: string | null;
+  allKeys: string[];
+}
+
+function resolveGuestKeys(req: Request, res: Response, issueCookie: boolean): ResolvedGuestKeys {
+  const ipHash = sha256(`ip:${getClientIp(req)}`).slice(0, 32);
+  const ipKey = `ip:${ipHash}`;
+
+  let guestId = verifyGuestCookie(parseCookie(req.headers.cookie, GUEST_COOKIE_NAME));
+  if (!guestId && issueCookie) {
+    guestId = crypto.randomBytes(16).toString('hex');
+    setGuestCookie(req, res, guestId);
+  }
+  const cookieKey = guestId ? `ck:${sha256(`ck:${guestId}`).slice(0, 32)}` : null;
+
+  const rawDeviceId =
+    typeof req.headers['x-linkguard-device-id'] === 'string'
+      ? req.headers['x-linkguard-device-id'].trim()
+      : '';
+  const deviceIdKey = DEVICE_ID_RE.test(rawDeviceId)
+    ? `id:${sha256(`id:${rawDeviceId}`).slice(0, 32)}`
+    : null;
+
+  const rawFp =
+    typeof req.headers['x-linkguard-device-fp'] === 'string'
+      ? req.headers['x-linkguard-device-fp'].trim().toLowerCase()
+      : '';
+  const fpKey = DEVICE_FP_RE.test(rawFp) ? `fp:${sha256(`fp:${rawFp}`).slice(0, 32)}` : null;
+
+  const allKeys = [ipKey, cookieKey, deviceIdKey, fpKey].filter((k): k is string => Boolean(k));
+  return { ipKey, cookieKey, deviceIdKey, fpKey, allKeys };
+}
+
+function getGuestUsed(keys: ResolvedGuestKeys): number {
+  let maxUsed = 0;
+  for (const key of keys.allKeys) {
+    const entry = guestUsageByKey.get(key);
+    if (entry && entry.used > maxUsed) maxUsed = entry.used;
+  }
+  return maxUsed;
+}
+
+function recordGuestUsage(keys: ResolvedGuestKeys, nextUsed: number): void {
+  const now = Date.now();
+  const clamped = Math.min(Math.max(0, nextUsed), FREE_GUEST_LIMIT);
+  for (const key of keys.allKeys) {
+    guestUsageByKey.set(key, { used: clamped, updatedAt: now });
+  }
+  scheduleGuestQuotaFlush();
 }
 
 function checkRateLimit(key: string, maxRequests: number): { allowed: boolean; retryAfterSec: number } {
@@ -128,11 +263,16 @@ async function verifyFirebaseIdToken(idToken: string): Promise<string | null> {
   }
 }
 
+async function resolveAuthenticatedUid(req: Request): Promise<string | null> {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  return verifyFirebaseIdToken(authHeader.slice(7).trim());
+}
+
 async function aiGuardMiddleware(req: Request, res: Response, next: NextFunction): Promise<void> {
   const authHeader = req.headers.authorization;
   if (authHeader && authHeader.startsWith('Bearer ')) {
-    const token = authHeader.slice(7).trim();
-    const uid = await verifyFirebaseIdToken(token);
+    const uid = await verifyFirebaseIdToken(authHeader.slice(7).trim());
     if (!uid) {
       res.status(401).json({ error: 'Your session expired. Please sign in again to use AI tools.' });
       return;
@@ -147,41 +287,37 @@ async function aiGuardMiddleware(req: Request, res: Response, next: NextFunction
     return;
   }
 
-  // Guest path: rate-limit + enforce 5 free server-side AI checks across IP and signed cookie
-  const ipHash = sha256(getClientIp(req)).slice(0, 24);
-  const rl = checkRateLimit(`ip:${ipHash}`, GUEST_RATE_LIMIT);
+  // Guest path: rate-limit + enforce shared 5 free checks across IP, signed cookie, device ID, and fingerprint
+  const keys = resolveGuestKeys(req, res, true);
+  const rl = checkRateLimit(keys.ipKey, GUEST_RATE_LIMIT);
   if (!rl.allowed) {
     res.setHeader('Retry-After', String(rl.retryAfterSec));
     res.status(429).json({ error: `Too many requests. Please wait ${rl.retryAfterSec}s and try again.` });
     return;
   }
 
-  let guestId = verifyGuestCookie(parseCookie(req.headers.cookie, GUEST_COOKIE_NAME));
-  if (!guestId) {
-    guestId = crypto.randomBytes(16).toString('hex');
-    const isSecure = req.secure || req.headers['x-forwarded-proto'] === 'https';
-    res.setHeader(
-      'Set-Cookie',
-      `${GUEST_COOKIE_NAME}=${encodeURIComponent(signGuestId(guestId))}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${60 * 60 * 24 * 30}${isSecure ? '; Secure' : ''}`
-    );
-  }
-
-  const ipKey = `ip:${ipHash}`;
-  const cookieKey = `ck:${guestId}`;
-  const used = Math.max(guestUsageByKey.get(ipKey) ?? 0, guestUsageByKey.get(cookieKey) ?? 0);
-
-  if (used >= FREE_GUEST_AI_LIMIT) {
+  const used = getGuestUsed(keys);
+  if (used >= FREE_GUEST_LIMIT) {
+    res.setHeader('X-LinkGuard-Guest-Remaining', '0');
     res.status(402).json({
-      error: `Free guest limit reached (${FREE_GUEST_AI_LIMIT}/${FREE_GUEST_AI_LIMIT}). Sign in with Google for unlimited AI analysis.`,
+      error: `Free limit reached (${FREE_GUEST_LIMIT}/${FREE_GUEST_LIMIT}) on this device or browser. Sign in with Google for unlimited checks and cloud history.`,
       code: 'GUEST_QUOTA_EXCEEDED',
+      used,
+      remaining: 0,
+      limit: FREE_GUEST_LIMIT,
     });
     return;
   }
 
+  // Don't burn a guest's free check if the server AI key is not configured
+  if (!hasApiKey()) {
+    res.status(503).json({ error: 'Gemini AI is not configured. Check Settings > Secrets.' });
+    return;
+  }
+
   const nextUsed = used + 1;
-  guestUsageByKey.set(ipKey, nextUsed);
-  guestUsageByKey.set(cookieKey, nextUsed);
-  res.setHeader('X-LinkGuard-Guest-Remaining', String(Math.max(0, FREE_GUEST_AI_LIMIT - nextUsed)));
+  recordGuestUsage(keys, nextUsed);
+  res.setHeader('X-LinkGuard-Guest-Remaining', String(Math.max(0, FREE_GUEST_LIMIT - nextUsed)));
   next();
 }
 
@@ -246,6 +382,26 @@ function extractErrorMessage(err: unknown): { status: number; message: string } 
   return { status, message: msg.slice(0, 220) };
 }
 
+async function handleQuotaStatus(req: Request, res: Response): Promise<void> {
+  const uid = await resolveAuthenticatedUid(req);
+  if (uid) {
+    res.json({ signedIn: true, limit: FREE_GUEST_LIMIT, used: 0, remaining: null });
+    return;
+  }
+  const keys = resolveGuestKeys(req, res, true);
+  const used = getGuestUsed(keys);
+  // Propagate the highest observed count across all attached identifiers so clearing one store cannot reset quota
+  if (used > 0) {
+    recordGuestUsage(keys, used);
+  }
+  res.json({
+    signedIn: false,
+    limit: FREE_GUEST_LIMIT,
+    used,
+    remaining: Math.max(0, FREE_GUEST_LIMIT - used),
+  });
+}
+
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '100kb' }));
@@ -255,27 +411,63 @@ async function startServer() {
     res.json({ ok: true, aiConfigured: hasApiKey() });
   });
 
-  // Guest AI quota status endpoint (does not consume quota)
-  app.get('/api/ai/quota', async (req: Request, res: Response) => {
+  // Shared guest quota status endpoints (does not consume quota)
+  app.get('/api/quota/status', handleQuotaStatus);
+  app.get('/api/ai/quota', handleQuotaStatus);
+
+  // Atomically consume 1 free check across IP, signed cookie, device ID, and browser fingerprint
+  app.post('/api/quota/consume', async (req: Request, res: Response) => {
     const authHeader = req.headers.authorization;
     if (authHeader && authHeader.startsWith('Bearer ')) {
       const uid = await verifyFirebaseIdToken(authHeader.slice(7).trim());
       if (uid) {
-        res.json({ signedIn: true, limit: FREE_GUEST_AI_LIMIT, used: 0, remaining: null });
+        res.json({ allowed: true, signedIn: true, limit: FREE_GUEST_LIMIT, used: 0, remaining: null });
         return;
       }
+      res.status(401).json({ error: 'Your session expired. Please sign in again.' });
+      return;
     }
-    const ipHash = sha256(getClientIp(req)).slice(0, 24);
-    const guestId = verifyGuestCookie(parseCookie(req.headers.cookie, GUEST_COOKIE_NAME));
-    const used = Math.max(
-      guestUsageByKey.get(`ip:${ipHash}`) ?? 0,
-      guestId ? guestUsageByKey.get(`ck:${guestId}`) ?? 0 : 0
-    );
+
+    const action = clampString(req.body?.action, 32);
+    if (!ALLOWED_QUOTA_ACTIONS.has(action)) {
+      res.status(400).json({ error: 'Unsupported check action.' });
+      return;
+    }
+
+    const keys = resolveGuestKeys(req, res, true);
+    const rl = checkRateLimit(`qc:${keys.ipKey}`, QUOTA_CONSUME_RATE_LIMIT);
+    if (!rl.allowed) {
+      res.setHeader('Retry-After', String(rl.retryAfterSec));
+      res.status(429).json({ error: `Too many requests. Wait ${rl.retryAfterSec}s and try again.` });
+      return;
+    }
+
+    const used = getGuestUsed(keys);
+    if (used >= FREE_GUEST_LIMIT) {
+      recordGuestUsage(keys, used);
+      res.setHeader('X-LinkGuard-Guest-Remaining', '0');
+      res.status(402).json({
+        allowed: false,
+        signedIn: false,
+        code: 'GUEST_QUOTA_EXCEEDED',
+        error: `Free limit reached (${FREE_GUEST_LIMIT}/${FREE_GUEST_LIMIT}) on this device or browser. Sign in with Google for unlimited checks and cloud history.`,
+        limit: FREE_GUEST_LIMIT,
+        used,
+        remaining: 0,
+      });
+      return;
+    }
+
+    const nextUsed = used + 1;
+    recordGuestUsage(keys, nextUsed);
+    const remaining = Math.max(0, FREE_GUEST_LIMIT - nextUsed);
+    res.setHeader('X-LinkGuard-Guest-Remaining', String(remaining));
     res.json({
+      allowed: true,
       signedIn: false,
-      limit: FREE_GUEST_AI_LIMIT,
-      used,
-      remaining: Math.max(0, FREE_GUEST_AI_LIMIT - used),
+      limit: FREE_GUEST_LIMIT,
+      used: nextUsed,
+      remaining,
     });
   });
 

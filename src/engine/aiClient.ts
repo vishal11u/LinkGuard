@@ -1,8 +1,9 @@
 import { auth } from '../firebase/config';
 import { AiMessageScanResult, AiSiteBrief } from '../types/ai';
 import { RiskAssessment } from '../types/linkguard';
+import { buildDeviceHeaders, emitQuotaUpdated } from './deviceId';
 
-function getApiBase(): string {
+export function getOptionalApiBase(): string | null {
   const configured =
     typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL
       ? String(import.meta.env.VITE_API_BASE_URL).replace(/\/+$/, '')
@@ -11,9 +12,7 @@ function getApiBase(): string {
 
   if (typeof window !== 'undefined') {
     if (window.location.protocol === 'chrome-extension:') {
-      throw new Error(
-        'AI analysis requires the LinkGuard web server. Open the LinkGuard web app or configure VITE_API_BASE_URL.'
-      );
+      return null;
     }
     if (window.location.protocol === 'http:' || window.location.protocol === 'https:') {
       return '';
@@ -22,8 +21,22 @@ function getApiBase(): string {
   return '';
 }
 
+function getApiBase(): string {
+  const base = getOptionalApiBase();
+  if (base === null) {
+    throw new Error(
+      'AI analysis requires the LinkGuard web server. Open the LinkGuard web app or configure VITE_API_BASE_URL.'
+    );
+  }
+  return base;
+}
+
 async function buildAiHeaders(): Promise<Record<string, string>> {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  const deviceHeaders = await buildDeviceHeaders();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...deviceHeaders,
+  };
   try {
     const token = await auth.currentUser?.getIdToken();
     if (token) {
@@ -33,6 +46,26 @@ async function buildAiHeaders(): Promise<Record<string, string>> {
     // proceed as guest if token retrieval fails
   }
   return headers;
+}
+
+function syncQuotaHeader(res: Response): void {
+  const raw = res.headers.get('X-LinkGuard-Guest-Remaining');
+  if (raw === null || raw === '') return;
+  const remaining = parseInt(raw, 10);
+  if (Number.isFinite(remaining) && remaining >= 0) {
+    emitQuotaUpdated({ remaining, exceeded: false });
+  }
+}
+
+function handleQuotaError(res: Response, data: any): void {
+  if (res.status === 402 || data?.code === 'GUEST_QUOTA_EXCEEDED') {
+    emitQuotaUpdated({
+      remaining: 0,
+      used: typeof data?.used === 'number' ? data.used : undefined,
+      limit: typeof data?.limit === 'number' ? data.limit : undefined,
+      exceeded: true,
+    });
+  }
 }
 
 export function buildScanContextText(assessment: RiskAssessment): string {
@@ -71,8 +104,10 @@ export async function requestAiSiteBrief(assessment: RiskAssessment): Promise<Ai
     }),
   });
 
+  syncQuotaHeader(res);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    handleQuotaError(res, data);
     throw new Error(data?.error || `AI analysis failed (${res.status}).`);
   }
   return data as AiSiteBrief;
@@ -88,8 +123,10 @@ export async function requestAiMessageScan(message: string): Promise<AiMessageSc
     body: JSON.stringify({ message }),
   });
 
+  syncQuotaHeader(res);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    handleQuotaError(res, data);
     throw new Error(data?.error || `Message scan failed (${res.status}).`);
   }
   return data as AiMessageScanResult;
@@ -112,8 +149,10 @@ export async function streamAiAdvisorAnswer(
     }),
   });
 
+  syncQuotaHeader(res);
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
+    handleQuotaError(res, data);
     throw new Error(data?.error || `Advisor request failed (${res.status}).`);
   }
 

@@ -62,7 +62,7 @@ export function AuthGateModal() {
             </h2>
             <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
               {loginReason ??
-                'Every guest gets 5 free scans without logging in. Sign in with Google for unlimited checks and private cloud sync.'}
+                'Every device or browser gets 5 free checks without logging in. Sign in with Google for unlimited checks and private cloud sync.'}
             </p>
           </div>
 
