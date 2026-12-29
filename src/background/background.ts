@@ -2,7 +2,17 @@
 // Coordinates Layer 1 URL/RDAP checks, Layer 2 content reports, Layer 3 download/runtime alerts,
 // badge updates, notifications, 24h TTL caching, and declarativeNetRequest block rules.
 
-import { evaluateRisk, inspectDownloadFilename, normalizeDomainEntry } from '../engine/riskEngine';
+import {
+  evaluateRisk,
+  inspectDownloadFilename,
+  normalizeDomainEntry,
+  validateDomainPattern,
+} from '../engine/riskEngine';
+import {
+  ExtensionAccountProfile,
+  isTrustedWebAppOrigin,
+  saveExtensionAccount,
+} from '../engine/extensionAuth';
 import { compileBlockListDnrRules } from '../engine/dnrRules';
 import {
   clearAssessmentCache,
@@ -690,6 +700,93 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           return;
         }
         sendResponse({ state: null });
+        return;
+      }
+
+      case 'LG_SYNC_ACCOUNT': {
+        const senderUrl =
+          (sender as chrome.runtime.MessageSender & { origin?: string }).origin ||
+          sender.tab?.url ||
+          sender.url;
+        if (!isTrustedWebAppOrigin(senderUrl)) {
+          sendResponse({ ok: false });
+          return;
+        }
+
+        if (!message.account || typeof message.account !== 'object') {
+          await saveExtensionAccount(null);
+          sendResponse({ ok: true, signedIn: false });
+          return;
+        }
+
+        const raw = message.account as Record<string, unknown>;
+        const sanitizedPhoto =
+          typeof raw.photoURL === 'string' && /^https:\/\//i.test(raw.photoURL)
+            ? raw.photoURL.slice(0, 512)
+            : null;
+        const account: ExtensionAccountProfile = {
+          displayName: typeof raw.displayName === 'string' ? raw.displayName.slice(0, 80) : null,
+          email: typeof raw.email === 'string' ? raw.email.slice(0, 160) : null,
+          photoURL: sanitizedPhoto,
+          totalScans:
+            typeof raw.totalScans === 'number' && Number.isFinite(raw.totalScans)
+              ? Math.max(0, Math.floor(raw.totalScans))
+              : undefined,
+          rulesCount:
+            typeof raw.rulesCount === 'number' && Number.isFinite(raw.rulesCount)
+              ? Math.max(0, Math.floor(raw.rulesCount))
+              : undefined,
+          syncedAt: Date.now(),
+        };
+        await saveExtensionAccount(account);
+
+        if (message.settings && typeof message.settings === 'object') {
+          const s = message.settings as Record<string, unknown>;
+          const safePartial: Partial<LinkGuardSettings> = {};
+          if (typeof s.enabled === 'boolean') safePartial.enabled = s.enabled;
+          if (s.sensitivity === 'relaxed' || s.sensitivity === 'balanced' || s.sensitivity === 'strict') {
+            safePartial.sensitivity = s.sensitivity;
+          }
+          if (typeof s.rdapLookupEnabled === 'boolean') safePartial.rdapLookupEnabled = s.rdapLookupEnabled;
+          if (typeof s.neutralizeClickjack === 'boolean') safePartial.neutralizeClickjack = s.neutralizeClickjack;
+          if (typeof s.notificationsEnabled === 'boolean') safePartial.notificationsEnabled = s.notificationsEnabled;
+          if (typeof s.autoBlockHighRisk === 'boolean') safePartial.autoBlockHighRisk = s.autoBlockHighRisk;
+          if (s.theme === 'light' || s.theme === 'dark' || s.theme === 'system') safePartial.theme = s.theme;
+
+          const sanitizeList = (list: unknown): string[] | undefined => {
+            if (!Array.isArray(list)) return undefined;
+            const out: string[] = [];
+            for (const item of list) {
+              if (typeof item !== 'string') continue;
+              const check = validateDomainPattern(item);
+              if (check.valid && !out.includes(check.normalized)) {
+                out.push(check.normalized);
+              }
+              if (out.length >= 50) break;
+            }
+            return out;
+          };
+
+          const allowList = sanitizeList(s.allowList);
+          const blockList = sanitizeList(s.blockList);
+          if (allowList) safePartial.allowList = allowList;
+          if (blockList) safePartial.blockList = blockList;
+
+          if (Object.keys(safePartial).length > 0) {
+            const next = await saveSettings(safePartial);
+            if (blockList) {
+              await syncBlockListRules(next.blockList);
+            }
+          }
+        }
+
+        sendResponse({ ok: true, signedIn: true });
+        return;
+      }
+
+      case 'LG_SIGN_OUT_ACCOUNT': {
+        await saveExtensionAccount(null);
+        sendResponse({ ok: true });
         return;
       }
 

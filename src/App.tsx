@@ -34,6 +34,7 @@ import {
   RuntimeEvent,
 } from './types/linkguard';
 import { AiMessageScanResult, AiSiteBrief } from './types/ai';
+import { WEB_APP_SYNC_CHANNEL, broadcastAccountToExtension } from './engine/extensionAuth';
 import { evaluateRisk, inspectDownloadFilename, normalizeDomainEntry } from './engine/riskEngine';
 import {
   LINKGUARD_SHORTCUTS,
@@ -240,6 +241,17 @@ export default function App() {
     getCustomScenarios().then(setCustomScenarios);
   }, []);
 
+  // Auto-open sign-in modal when launched from the Chrome extension popup
+  const extensionPromptedRef = useRef(false);
+  useEffect(() => {
+    if (!authReady || user || extensionPromptedRef.current) return;
+    const params = new URLSearchParams(location.search);
+    if (params.get('from') === 'extension') {
+      extensionPromptedRef.current = true;
+      openLoginModal('sign in and sync your LinkGuard Chrome extension');
+    }
+  }, [authReady, user, location.search, openLoginModal]);
+
   // Load user's cloud profile, preferences, filters, history & logs after Firebase Auth settles
   useEffect(() => {
     if (!authReady) return;
@@ -247,6 +259,7 @@ export default function App() {
       setCloudScanHistory([]);
       setCloudLogs([]);
       setCloudTotalScans(0);
+      broadcastAccountToExtension(null);
       return;
     }
 
@@ -300,6 +313,29 @@ export default function App() {
         if (cancelled) return;
         setCloudScanHistory(historyRows);
         setCloudLogs(logRows);
+
+        // Sync non-sensitive profile & rules to the Chrome extension if installed
+        broadcastAccountToExtension(
+          {
+            displayName: user.displayName ?? null,
+            email: user.email ?? null,
+            photoURL: user.photoURL ?? null,
+            totalScans: profile.totalScans ?? 0,
+            rulesCount: mergedSettings.allowList.length + mergedSettings.blockList.length,
+            syncedAt: Date.now(),
+          },
+          {
+            enabled: mergedSettings.enabled,
+            sensitivity: mergedSettings.sensitivity,
+            rdapLookupEnabled: mergedSettings.rdapLookupEnabled,
+            neutralizeClickjack: mergedSettings.neutralizeClickjack,
+            notificationsEnabled: mergedSettings.notificationsEnabled,
+            autoBlockHighRisk: mergedSettings.autoBlockHighRisk,
+            allowList: mergedSettings.allowList,
+            blockList: mergedSettings.blockList,
+            theme: mergedSettings.theme,
+          }
+        );
       } catch (err) {
         console.error('Failed to sync cloud profile:', err);
       } finally {
@@ -311,6 +347,42 @@ export default function App() {
       cancelled = true;
     };
   }, [authReady, user?.uid]);
+
+  // Respond when the Chrome extension content script asks for current account state after load
+  useEffect(() => {
+    if (!authReady || cloudLoading) return;
+    const onMessage = (event: MessageEvent) => {
+      if (event.source !== window || event.origin !== window.location.origin) return;
+      if (event.data?.source !== WEB_APP_SYNC_CHANNEL || event.data?.type !== 'LG_REQUEST_SYNC') return;
+      if (!user) {
+        broadcastAccountToExtension(null);
+        return;
+      }
+      broadcastAccountToExtension(
+        {
+          displayName: user.displayName ?? null,
+          email: user.email ?? null,
+          photoURL: user.photoURL ?? null,
+          totalScans: cloudTotalScans,
+          rulesCount: settings.allowList.length + settings.blockList.length,
+          syncedAt: Date.now(),
+        },
+        {
+          enabled: settings.enabled,
+          sensitivity: settings.sensitivity,
+          rdapLookupEnabled: settings.rdapLookupEnabled,
+          neutralizeClickjack: settings.neutralizeClickjack,
+          notificationsEnabled: settings.notificationsEnabled,
+          autoBlockHighRisk: settings.autoBlockHighRisk,
+          allowList: settings.allowList,
+          blockList: settings.blockList,
+          theme: settings.theme,
+        }
+      );
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [authReady, cloudLoading, user, cloudTotalScans, settings]);
 
   const persistScan = async (entry: NewScanHistoryInput) => {
     if (!user) return;
@@ -373,6 +445,27 @@ export default function App() {
           'autoBlockHighRisk' in partial;
         if (prefChanged) await saveUserPreferences(user.uid, next);
         if (listChanged) await saveUserLists(user.uid, next.allowList, next.blockList);
+        broadcastAccountToExtension(
+          {
+            displayName: user.displayName ?? null,
+            email: user.email ?? null,
+            photoURL: user.photoURL ?? null,
+            totalScans: cloudTotalScans,
+            rulesCount: next.allowList.length + next.blockList.length,
+            syncedAt: Date.now(),
+          },
+          {
+            enabled: next.enabled,
+            sensitivity: next.sensitivity,
+            rdapLookupEnabled: next.rdapLookupEnabled,
+            neutralizeClickjack: next.neutralizeClickjack,
+            notificationsEnabled: next.notificationsEnabled,
+            autoBlockHighRisk: next.autoBlockHighRisk,
+            allowList: next.allowList,
+            blockList: next.blockList,
+            theme: next.theme,
+          }
+        );
       } catch (err) {
         console.error('Failed to sync settings:', err);
       }

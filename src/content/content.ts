@@ -3,6 +3,7 @@
 // Injects Shadow-DOM isolated warning modal and non-intrusive toast alerts using safe textContent bindings.
 
 import { extractDomainParts, findBrandInTitle } from '../engine/brands';
+import { WEB_APP_SYNC_CHANNEL, isTrustedWebAppOrigin } from '../engine/extensionAuth';
 import { SCAREWARE_PHRASES } from '../engine/riskEngine';
 import { PageScanReport, RiskAssessment } from '../types/linkguard';
 
@@ -385,7 +386,23 @@ function showWarningModal(assessment: RiskAssessment): void {
 window.addEventListener('message', (event) => {
   if (event.source !== window) return;
   const data = event.data;
-  if (!data || data.source !== CHANNEL) return;
+  if (!data) return;
+
+  if (data.source === WEB_APP_SYNC_CHANNEL && data.type === 'LG_SYNC_ACCOUNT') {
+    if (!isTrustedWebAppOrigin(window.location.origin) || event.origin !== window.location.origin) {
+      return;
+    }
+    chrome.runtime
+      .sendMessage({
+        type: 'LG_SYNC_ACCOUNT',
+        account: data.account ?? null,
+        settings: data.settings,
+      })
+      .catch(() => {});
+    return;
+  }
+
+  if (data.source !== CHANNEL) return;
   if (data.kind !== 'notification_prompt' && data.kind !== 'clipboard_hijack') return;
 
   chrome.runtime
@@ -442,6 +459,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
 // Initial scan & live DOM MutationObserver
 sendPageScan();
+
+if (isTrustedWebAppOrigin(window.location.origin)) {
+  window.postMessage(
+    { source: WEB_APP_SYNC_CHANNEL, type: 'LG_REQUEST_SYNC' },
+    window.location.origin
+  );
+}
 
 const observer = new MutationObserver((mutations) => {
   const relevant = mutations.some((m) => {

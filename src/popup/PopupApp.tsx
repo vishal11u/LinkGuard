@@ -28,6 +28,13 @@ import {
   DEFAULT_RULE_PACK,
 } from '../data/defaults';
 import { getOptionalApiBase, requestAiSiteBrief, streamAiAdvisorAnswer } from '../engine/aiClient';
+import {
+  EXTENSION_ACCOUNT_STORAGE_KEY,
+  ExtensionAccountProfile,
+  getStoredExtensionAccount,
+  openWebAppPage,
+  saveExtensionAccount,
+} from '../engine/extensionAuth';
 import { QuotaActionKind } from '../engine/deviceId';
 import {
   LINKGUARD_SHORTCUTS,
@@ -176,6 +183,7 @@ export function PopupApp({
   onPreviewBlock,
   onPreviewDeepScan,
   onPreviewClearCache,
+  isStandaloneExtension = false,
   darkMode = false,
   heatmapFilterRiskOnly,
   onHeatmapFilterChange,
@@ -213,11 +221,53 @@ export function PopupApp({
   const [chatQuestion, setChatQuestion] = useState('');
   const [chatTurns, setChatTurns] = useState<AiChatTurn[]>([]);
   const [chatStreaming, setChatStreaming] = useState(false);
+  const [extAccount, setExtAccount] = useState<ExtensionAccountProfile | null>(null);
 
   // Load rolling 7-day heatmap data initially
   useEffect(() => {
     getRiskHeatmapData().then(setHeatmapData);
   }, []);
+
+  // Load & subscribe to synced web-app account profile in standalone extension mode
+  useEffect(() => {
+    if (!isStandaloneExtension || accountStatus) return;
+    getStoredExtensionAccount().then(setExtAccount);
+    if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
+      const listener = (changes: Record<string, { newValue?: unknown }>, area: string) => {
+        if (area === 'local' && changes[EXTENSION_ACCOUNT_STORAGE_KEY]) {
+          const next = changes[EXTENSION_ACCOUNT_STORAGE_KEY].newValue;
+          setExtAccount(next && typeof next === 'object' ? (next as ExtensionAccountProfile) : null);
+        }
+      };
+      chrome.storage.onChanged.addListener(listener);
+      return () => chrome.storage.onChanged.removeListener(listener);
+    }
+  }, [isStandaloneExtension, accountStatus]);
+
+  const effectiveAccountStatus: PopupAppProps['accountStatus'] =
+    accountStatus ??
+    (isStandaloneExtension
+      ? {
+          isSignedIn: Boolean(extAccount),
+          remainingFreeUses: 0,
+          freeLimit: 0,
+          displayName: extAccount?.displayName,
+          email: extAccount?.email,
+          photoURL: extAccount?.photoURL,
+          totalScans: extAccount?.totalScans,
+          rulesCount: extAccount?.rulesCount ?? settings.allowList.length + settings.blockList.length,
+          onSignInClick: () => openWebAppPage('/?from=extension'),
+          onSignOutClick: () => {
+            setExtAccount(null);
+            if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+              chrome.runtime.sendMessage({ type: 'LG_SIGN_OUT_ACCOUNT' }).catch(() => {});
+            } else {
+              void saveExtensionAccount(null);
+            }
+            showNotice('Signed out from extension');
+          },
+        }
+      : undefined);
 
   // Update real-time heatmap whenever the inspected URL or risk score changes
   useEffect(() => {
@@ -1239,62 +1289,75 @@ export function PopupApp({
       )}
 
       {/* Compact User Profile / Free-Tier Indicator */}
-      {accountStatus && (
+      {effectiveAccountStatus && (
         <div className="border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 px-3.5 py-2 flex items-center justify-between gap-2">
-          {accountStatus.isSignedIn ? (
+          {effectiveAccountStatus.isSignedIn ? (
             <>
               <div className="flex items-center gap-2 min-w-0">
-                {accountStatus.photoURL ? (
+                {effectiveAccountStatus.photoURL ? (
                   <img
-                    src={accountStatus.photoURL}
+                    src={effectiveAccountStatus.photoURL}
                     alt=""
                     referrerPolicy="no-referrer"
                     className="w-6 h-6 border border-slate-950 dark:border-slate-600 object-cover shrink-0"
                   />
                 ) : (
                   <span className="w-6 h-6 border border-slate-950 dark:border-slate-600 bg-indigo-600 text-white font-mono text-[10px] font-bold flex items-center justify-center shrink-0 uppercase">
-                    {(accountStatus.displayName || accountStatus.email || 'U').slice(0, 1)}
+                    {(effectiveAccountStatus.displayName || effectiveAccountStatus.email || 'U').slice(0, 1)}
                   </span>
                 )}
                 <div className="min-w-0 leading-tight">
                   <div className="flex items-center gap-1.5">
                     <span className="text-[11px] font-bold text-slate-950 dark:text-white truncate">
-                      {accountStatus.displayName || 'Signed in'}
+                      {effectiveAccountStatus.displayName || 'Signed in'}
                     </span>
                     <span className="border border-emerald-400 bg-emerald-100 text-emerald-900 dark:bg-emerald-500/20 dark:text-emerald-300 dark:border-emerald-500/40 px-1 font-mono text-[8px] font-bold uppercase shrink-0">
                       Synced
                     </span>
                   </div>
                   <div className="font-mono text-[9px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
-                    {accountStatus.email ? `${accountStatus.email}` : 'Unlimited scans'}
-                    {typeof accountStatus.totalScans === 'number'
-                      ? ` · ${accountStatus.totalScans} scans`
+                    {effectiveAccountStatus.email ? `${effectiveAccountStatus.email}` : 'Unlimited scans'}
+                    {typeof effectiveAccountStatus.totalScans === 'number'
+                      ? ` · ${effectiveAccountStatus.totalScans} scans`
                       : ''}
-                    {typeof accountStatus.rulesCount === 'number'
-                      ? ` · ${accountStatus.rulesCount} rules`
+                    {typeof effectiveAccountStatus.rulesCount === 'number'
+                      ? ` · ${effectiveAccountStatus.rulesCount} rules`
                       : ''}
                   </div>
                 </div>
               </div>
-              {accountStatus.onSignOutClick && (
-                <button
-                  type="button"
-                  onClick={accountStatus.onSignOutClick}
-                  className="font-mono text-[9px] font-bold uppercase text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer shrink-0"
-                >
-                  Out
-                </button>
-              )}
+              <div className="flex items-center gap-2 shrink-0">
+                {isStandaloneExtension && !accountStatus && (
+                  <button
+                    type="button"
+                    onClick={() => openWebAppPage('/')}
+                    className="font-mono text-[9px] font-bold uppercase text-indigo-600 dark:text-sky-400 hover:underline cursor-pointer"
+                  >
+                    App
+                  </button>
+                )}
+                {effectiveAccountStatus.onSignOutClick && (
+                  <button
+                    type="button"
+                    onClick={effectiveAccountStatus.onSignOutClick}
+                    className="font-mono text-[9px] font-bold uppercase text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer shrink-0"
+                  >
+                    Out
+                  </button>
+                )}
+              </div>
             </>
           ) : (
             <div className="w-full flex items-center justify-between gap-2 font-mono text-[10px]">
-              <span className="text-slate-600 dark:text-slate-300 tabular-nums">
-                {accountStatus.remainingFreeUses}/{accountStatus.freeLimit} free checks left
+              <span className="text-slate-600 dark:text-slate-300 tabular-nums truncate">
+                {effectiveAccountStatus.freeLimit > 0
+                  ? `${effectiveAccountStatus.remainingFreeUses}/${effectiveAccountStatus.freeLimit} free checks left`
+                  : 'Sync rules & history via web app'}
               </span>
               <button
                 type="button"
-                onClick={accountStatus.onSignInClick}
-                className="font-bold uppercase text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                onClick={effectiveAccountStatus.onSignInClick}
+                className="font-bold uppercase text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer whitespace-nowrap shrink-0"
               >
                 Sign in
               </button>
