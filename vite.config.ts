@@ -3,9 +3,16 @@ import react from '@vitejs/plugin-react';
 import { build as esbuild } from 'esbuild';
 import fs from 'fs';
 import path from 'path';
-import { defineConfig } from 'vite';
+import { defineConfig, loadEnv } from 'vite';
 
-export default defineConfig(() => {
+export default defineConfig(({ mode }) => {
+  const rootDir = import.meta.dirname;
+  const env = loadEnv(mode, rootDir, 'VITE_');
+  const extensionEnv = {
+    VITE_WEB_APP_URL: env.VITE_WEB_APP_URL ?? '',
+    VITE_API_BASE_URL: env.VITE_API_BASE_URL ?? '',
+  };
+
   return {
     plugins: [
       react(),
@@ -19,8 +26,8 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const distDir = path.resolve(rootDir, 'dist');
+          const srcAssets = path.resolve(rootDir, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, { recursive: true, force: true });
@@ -36,39 +43,48 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const manifestSrc = path.resolve(__dirname, 'manifest.json');
+          const distDir = path.resolve(rootDir, 'dist');
+          const manifestSrc = path.resolve(rootDir, 'manifest.json');
           if (fs.existsSync(manifestSrc) && fs.existsSync(distDir)) {
             fs.copyFileSync(manifestSrc, path.join(distDir, 'manifest.json'));
           }
 
           await Promise.all([
             esbuild({
-              entryPoints: [path.resolve(__dirname, 'src/background/background.ts')],
+              entryPoints: [path.resolve(rootDir, 'src/background/background.ts')],
               outfile: path.join(distDir, 'background.js'),
               bundle: true,
               format: 'esm',
               target: 'es2022',
               platform: 'browser',
               minify: true,
+              define: {
+                'import.meta.env': JSON.stringify(extensionEnv),
+              },
             }),
             esbuild({
-              entryPoints: [path.resolve(__dirname, 'src/content/content.ts')],
+              entryPoints: [path.resolve(rootDir, 'src/content/content.ts')],
               outfile: path.join(distDir, 'content.js'),
               bundle: true,
               format: 'iife',
               target: 'es2022',
               platform: 'browser',
               minify: true,
+              define: {
+                'import.meta': JSON.stringify({ env: extensionEnv }),
+              },
             }),
             esbuild({
-              entryPoints: [path.resolve(__dirname, 'src/content/pageGuard.ts')],
+              entryPoints: [path.resolve(rootDir, 'src/content/pageGuard.ts')],
               outfile: path.join(distDir, 'pageGuard.js'),
               bundle: true,
               format: 'iife',
               target: 'es2022',
               platform: 'browser',
               minify: true,
+              define: {
+                'import.meta': JSON.stringify({ env: extensionEnv }),
+              },
             }),
           ]);
         },
@@ -77,9 +93,9 @@ export default defineConfig(() => {
     build: {
       rollupOptions: {
         input: {
-          main: path.resolve(__dirname, 'index.html'),
-          popup: path.resolve(__dirname, 'src/popup/popup.html'),
-          warning: path.resolve(__dirname, 'src/warning/warning.html'),
+          main: path.resolve(rootDir, 'index.html'),
+          popup: path.resolve(rootDir, 'src/popup/popup.html'),
+          warning: path.resolve(rootDir, 'src/warning/warning.html'),
         },
       },
     },
@@ -89,7 +105,7 @@ export default defineConfig(() => {
     resolve: {
       dedupe: ['react', 'react-dom'],
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(rootDir, '.'),
       },
     },
     server: {
