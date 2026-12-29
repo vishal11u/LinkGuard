@@ -101,6 +101,20 @@ declare namespace chrome {
     function setBadgeBackgroundColor(details: { color: string; tabId?: number }): Promise<void>;
     function setBadgeTextColor(details: { color: string; tabId?: number }): Promise<void>;
     function setTitle(details: { title: string; tabId?: number }): Promise<void>;
+    function openPopup(): Promise<void>;
+  }
+
+  namespace commands {
+    interface Command {
+      name?: string;
+      description?: string;
+      shortcut?: string;
+    }
+    function getAll(): Promise<Command[]>;
+    const onCommand: {
+      addListener(callback: (command: string, tab?: tabs.Tab) => void): void;
+      removeListener(callback: (command: string, tab?: tabs.Tab) => void): void;
+    };
   }
 
   namespace notifications {

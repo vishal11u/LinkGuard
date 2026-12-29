@@ -26,6 +26,29 @@
     "downloads",
     "notifications"
   ],
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+L",
+        "mac": "MacCtrl+Shift+L"
+      },
+      "description": "Open the LinkGuard security popup"
+    },
+    "trigger-deep-scan": {
+      "suggested_key": {
+        "default": "Alt+Shift+D",
+        "mac": "MacCtrl+Shift+D"
+      },
+      "description": "Run a Deep Scan on the current tab"
+    },
+    "open-rules": {
+      "suggested_key": {
+        "default": "Alt+Shift+R",
+        "mac": "MacCtrl+Shift+R"
+      },
+      "description": "Open LinkGuard Allow & Block List rules"
+    }
+  },
   "host_permissions": [
     "<all_urls>"
   ],

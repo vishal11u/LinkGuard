@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -19,6 +19,12 @@ import { evaluateRisk } from '../engine/riskEngine';
 import { getSettings, saveSettings, scanWithVirusTotal } from '../engine/storage';
 import { requestAiSiteBrief, streamAiAdvisorAnswer } from '../engine/aiClient';
 import { QuotaActionKind } from '../engine/deviceId';
+import {
+  LINKGUARD_SHORTCUTS,
+  formatShortcutKeys,
+  isEditableTarget,
+  matchLinkGuardShortcut,
+} from '../engine/shortcuts';
 import { getRiskHeatmapData, HeatmapBucket, recordRiskSample } from '../engine/riskHistory';
 import { PixelAccentStrip, PixelScore, PixelShieldMark } from '../components/PixelAssets';
 import { RiskHeatmap } from '../components/RiskHeatmap';
@@ -55,6 +61,8 @@ interface PopupAppProps {
     onSignOutClick?: () => void;
   };
   onOpenFullRules?: () => void;
+  externalDeepScanTrigger?: number;
+  onDeepScanTriggerConsumed?: () => void;
 }
 
 const CHECK_CODES: Record<string, string> = {
@@ -164,10 +172,16 @@ export function PopupApp({
   onAiQuestionComplete,
   accountStatus,
   onOpenFullRules,
+  externalDeepScanTrigger,
+  onDeepScanTriggerConsumed,
 }: PopupAppProps) {
   const isControlled = Boolean(previewAssessment && previewSettings);
 
-  const [activeTab, setActiveTab] = useState<PopupTab>('scan');
+  const [activeTab, setActiveTab] = useState<PopupTab>(() => {
+    if (typeof window === 'undefined') return 'scan';
+    const tab = new URLSearchParams(window.location.search).get('tab');
+    return tab === 'rules' || tab === 'alerts' || tab === 'ai' ? tab : 'scan';
+  });
   const [settings, setSettings] = useState<LinkGuardSettings>(previewSettings ?? DEFAULT_SETTINGS);
   const [assessment, setAssessment] = useState<RiskAssessment | null>(previewAssessment ?? null);
   const [events, setEvents] = useState<RuntimeEvent[]>(previewEvents ?? []);
@@ -251,6 +265,65 @@ export function PopupApp({
         setLoading(false);
       })
       .catch(() => setLoading(false));
+  }, [isControlled]);
+
+  // Consume pending shortcut commands & listen for live chrome.commands updates
+  useEffect(() => {
+    if (isControlled) return;
+    if (typeof chrome === 'undefined' || !chrome.runtime?.onMessage) return;
+
+    const sessionStore = chrome.storage?.session ?? chrome.storage?.local;
+    if (sessionStore) {
+      sessionStore
+        .get('lg_pending_command')
+        .then((data) => {
+          const pending = data?.lg_pending_command as
+            | { action?: string; timestamp?: number; notice?: string }
+            | undefined;
+          if (!pending?.action || !pending.timestamp) return;
+          if (Date.now() - pending.timestamp > 15_000) return;
+          sessionStore.remove('lg_pending_command').catch(() => {});
+          if (pending.action === 'open-rules') {
+            setActiveTab('rules');
+            showNotice('Opened Rules via shortcut');
+          } else if (pending.action === 'deep-scan') {
+            setActiveTab('scan');
+            setDeepScanning(true);
+            showNotice('Running Deep Scan…');
+          } else if (pending.action === 'deep-scan-done') {
+            setActiveTab('scan');
+            setDeepScanning(false);
+            if (pending.notice) showNotice(pending.notice);
+          }
+        })
+        .catch(() => {});
+    }
+
+    const onCommandMessage = (message: any) => {
+      if (!message || message.type !== 'LG_COMMAND_EVENT') return;
+      if (message.action === 'open-rules') {
+        setActiveTab('rules');
+        showNotice('Opened Rules via shortcut');
+      } else if (message.action === 'deep-scan-done') {
+        setDeepScanning(false);
+        if (message.state?.assessment) {
+          setAssessment(message.state.assessment);
+          setEvents(message.state.events ?? []);
+        }
+        if (message.virusTotal?.error) {
+          showNotice(message.virusTotal.error);
+        } else if (message.error) {
+          showNotice(message.error);
+        } else {
+          showNotice('VirusTotal Deep Scan updated');
+        }
+      }
+    };
+
+    chrome.runtime.onMessage.addListener(onCommandMessage);
+    return () => {
+      chrome.runtime.onMessage.removeListener(onCommandMessage);
+    };
   }, [isControlled]);
 
   const showNotice = (msg: string) => {
@@ -345,6 +418,49 @@ export function PopupApp({
       setDeepScanning(false);
     }
   };
+
+  // Keep a ref to latest handlers for global keyboard shortcuts without re-subscribing
+  const handleDeepScanRef = useRef(handleDeepScan);
+  handleDeepScanRef.current = handleDeepScan;
+  const onOpenFullRulesRef = useRef(onOpenFullRules);
+  onOpenFullRulesRef.current = onOpenFullRules;
+
+  // Trigger Deep Scan when invoked from the web workbench shortcut (including after route change)
+  const onDeepScanConsumedRef = useRef(onDeepScanTriggerConsumed);
+  onDeepScanConsumedRef.current = onDeepScanTriggerConsumed;
+  const lastTriggerRef = useRef(0);
+  useEffect(() => {
+    if (!externalDeepScanTrigger || externalDeepScanTrigger === lastTriggerRef.current) return;
+    lastTriggerRef.current = externalDeepScanTrigger;
+    setActiveTab('scan');
+    onDeepScanConsumedRef.current?.();
+    void handleDeepScanRef.current();
+  }, [externalDeepScanTrigger]);
+
+  // Local shortcuts when standalone extension popup has keyboard focus
+  useEffect(() => {
+    if (isControlled) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (isEditableTarget(event.target)) return;
+      const action = matchLinkGuardShortcut(event);
+      if (!action) return;
+      event.preventDefault();
+      if (action === 'open-popup') {
+        setActiveTab('scan');
+      } else if (action === 'trigger-deep-scan') {
+        setActiveTab('scan');
+        void handleDeepScanRef.current();
+      } else if (action === 'open-rules') {
+        if (onOpenFullRulesRef.current) {
+          onOpenFullRulesRef.current();
+        } else {
+          setActiveTab('rules');
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isControlled]);
 
   const handleRunAiBrief = async () => {
     if (!assessment || aiBriefLoading) return;
@@ -466,6 +582,13 @@ export function PopupApp({
               <button
                 key={tab.id}
                 type="button"
+                title={
+                  tab.id === 'rules'
+                    ? `Rules (${formatShortcutKeys(LINKGUARD_SHORTCUTS[2])})`
+                    : tab.id === 'scan'
+                    ? `Scan (${formatShortcutKeys(LINKGUARD_SHORTCUTS[0])})`
+                    : undefined
+                }
                 onClick={() => setActiveTab(tab.id)}
                 className={`py-2 px-1.5 font-mono text-[10px] font-bold uppercase tracking-wider transition-colors cursor-pointer whitespace-nowrap inline-flex items-center justify-center gap-1 ${
                   idx > 0 ? 'border-l border-slate-200 dark:border-slate-800' : ''
@@ -998,6 +1121,7 @@ export function PopupApp({
           type="button"
           onClick={handleDeepScan}
           disabled={!assessment || deepScanning}
+          title={`Deep Scan (${formatShortcutKeys(LINKGUARD_SHORTCUTS[1])})`}
           className="border-l border-slate-950 dark:border-slate-700 inline-flex items-center justify-center gap-1 bg-slate-950 dark:bg-sky-500 py-2.5 px-1.5 font-mono text-[10px] font-bold uppercase text-white dark:text-slate-950 hover:bg-sky-600 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
         >
           {deepScanning && <Loader2 className="w-3 h-3 animate-spin" />}

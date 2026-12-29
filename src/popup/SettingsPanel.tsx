@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { Eye, EyeOff, Plus, Trash2 } from 'lucide-react';
+import { Eye, EyeOff, Keyboard, Plus, Trash2 } from 'lucide-react';
 import { LinkGuardSettings, Sensitivity } from '../types/linkguard';
 import { validateDomainPattern } from '../engine/riskEngine';
+import { LINKGUARD_SHORTCUTS, formatShortcutKeys } from '../engine/shortcuts';
 
 const MAX_RULES_PER_LIST = 50;
 
@@ -314,6 +315,38 @@ export function SettingsPanel({
             {showKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
           </button>
         </div>
+      </div>
+
+      {/* Keyboard Shortcuts */}
+      <div className="px-3.5 py-3 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-bold uppercase tracking-wide text-slate-700 dark:text-slate-300">
+            <Keyboard className="w-3.5 h-3.5 text-indigo-600 dark:text-sky-400" />
+            Shortcuts
+          </span>
+          {typeof chrome !== 'undefined' && Boolean(chrome.tabs?.create) && (
+            <button
+              type="button"
+              onClick={() => chrome.tabs.create({ url: 'chrome://extensions/shortcuts' }).catch(() => {})}
+              className="font-mono text-[9px] font-bold uppercase text-indigo-600 dark:text-sky-400 hover:underline cursor-pointer"
+            >
+              Customize →
+            </button>
+          )}
+        </div>
+        <ul className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50">
+          {LINKGUARD_SHORTCUTS.map((shortcut) => (
+            <li
+              key={shortcut.id}
+              className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px]"
+            >
+              <span className="font-medium text-slate-700 dark:text-slate-200">{shortcut.label}</span>
+              <kbd className="border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-1.5 py-0.5 font-mono text-[9px] font-bold text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                {formatShortcutKeys(shortcut)}
+              </kbd>
+            </li>
+          ))}
+        </ul>
       </div>
 
       {/* Clear 24h Cache */}

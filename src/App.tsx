@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Link,
   NavLink,
@@ -14,6 +14,7 @@ import {
   Copy,
   Download,
   Globe,
+  Keyboard,
   Lock,
   LogOut,
   Moon,
@@ -31,11 +32,13 @@ import {
   RuntimeEvent,
 } from './types/linkguard';
 import { AiMessageScanResult, AiSiteBrief } from './types/ai';
+import { evaluateRisk, inspectDownloadFilename, normalizeDomainEntry } from './engine/riskEngine';
 import {
-  evaluateRisk,
-  inspectDownloadFilename,
-  normalizeDomainEntry,
-} from './engine/riskEngine';
+  LINKGUARD_SHORTCUTS,
+  formatShortcutKeys,
+  isEditableTarget,
+  matchLinkGuardShortcut,
+} from './engine/shortcuts';
 import {
   clearAssessmentCache,
   fetchRdapDomainAge,
@@ -129,6 +132,63 @@ export default function App() {
   const [downloadTestName, setDownloadTestName] = useState('movie.mp4.exe');
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
   const [rdapLoading, setRdapLoading] = useState(false);
+  const [deepScanTrigger, setDeepScanTrigger] = useState(0);
+  const [shortcutToast, setShortcutToast] = useState<string | null>(null);
+  const [popupHighlight, setPopupHighlight] = useState(false);
+  const popupContainerRef = useRef<HTMLDivElement | null>(null);
+  const shortcutToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showShortcutToast = (message: string) => {
+    setShortcutToast(message);
+    if (shortcutToastTimerRef.current) clearTimeout(shortcutToastTimerRef.current);
+    shortcutToastTimerRef.current = setTimeout(() => setShortcutToast(null), 2400);
+  };
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (isEditableTarget(event.target)) return;
+      const action = matchLinkGuardShortcut(event);
+      if (!action) return;
+      event.preventDefault();
+
+      const meta = LINKGUARD_SHORTCUTS.find((s) => s.id === action);
+      const keysLabel = meta ? formatShortcutKeys(meta) : '';
+
+      if (action === 'open-popup') {
+        navigate('/');
+        setPopupHighlight(true);
+        setTimeout(() => {
+          popupContainerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 60);
+        setTimeout(() => setPopupHighlight(false), 1100);
+        showShortcutToast(`Popup focused (${keysLabel})`);
+        return;
+      }
+
+      if (action === 'trigger-deep-scan') {
+        navigate('/');
+        setPopupHighlight(true);
+        setTimeout(() => {
+          popupContainerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 60);
+        setTimeout(() => setPopupHighlight(false), 1100);
+        setDeepScanTrigger((n) => n + 1);
+        showShortcutToast(`Deep Scan triggered (${keysLabel})`);
+        return;
+      }
+
+      if (action === 'open-rules') {
+        navigate('/rules');
+        showShortcutToast(`Opened Rules (${keysLabel})`);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      if (shortcutToastTimerRef.current) clearTimeout(shortcutToastTimerRef.current);
+    };
+  }, [navigate]);
 
   useEffect(() => {
     getSettings().then((s) => {
@@ -1019,7 +1079,12 @@ export default function App() {
             </div>
 
             {/* Right Column: Extension Popup Preview */}
-            <div className="flex flex-col items-center gap-3 w-full">
+            <div
+              ref={popupContainerRef}
+              className={`flex flex-col items-center gap-3 w-full transition-shadow duration-300 ${
+                popupHighlight ? 'ring-2 ring-indigo-500 ring-offset-4 ring-offset-transparent' : ''
+              }`}
+            >
               <div className="w-[380px] max-w-full border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] px-3 py-2 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0 font-mono text-xs text-slate-700 dark:text-slate-300 truncate">
                   <Globe className="w-3.5 h-3.5 text-sky-500 shrink-0" />
@@ -1038,6 +1103,8 @@ export default function App() {
                 heatmapFilterRiskOnly={activeFilters.heatmapRiskOnly}
                 onHeatmapFilterChange={(riskOnly) => handleFiltersChange({ heatmapRiskOnly: riskOnly })}
                 onRequireQuota={requireQuota}
+                externalDeepScanTrigger={deepScanTrigger}
+                onDeepScanTriggerConsumed={() => setDeepScanTrigger(0)}
                 onAiBriefComplete={handleAiBriefSaved}
                 onAiQuestionComplete={(q, target) => {
                   void persistLog({
@@ -1414,6 +1481,17 @@ export default function App() {
       </footer>
 
       <AuthGateModal />
+
+      {shortcutToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-5 right-5 z-50 inline-flex items-center gap-2 border border-slate-950 dark:border-sky-400 bg-slate-950 dark:bg-sky-500 px-3.5 py-2 font-mono text-[11px] font-bold uppercase text-white dark:text-slate-950 shadow-[4px_4px_0px_#6366F1] lg-enter"
+        >
+          <Keyboard className="w-3.5 h-3.5 shrink-0" />
+          <span>{shortcutToast}</span>
+        </div>
+      )}
     </div>
   );
 }

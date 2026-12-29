@@ -27,6 +27,7 @@ const TAB_STATE_PREFIX = 'lg_tab_';
 const TAB_EVENTS_PREFIX = 'lg_tab_ev_';
 const TAB_PAGE_PREFIX = 'lg_tab_pg_';
 const TAB_RDAP_PREFIX = 'lg_tab_rd_';
+const PENDING_COMMAND_KEY = 'lg_pending_command';
 const tabStates = new Map<number, TabSecurityState>();
 const tabPageReports = new Map<number, PageScanReport>();
 const tabRdap = new Map<number, RdapInfo>();
@@ -295,6 +296,114 @@ chrome.runtime.onInstalled.addListener(async () => {
   await syncBlockListRules(settings.blockList);
 });
 
+async function runDeepScanForActiveTab(): Promise<{
+  state?: TabSecurityState;
+  virusTotal?: Awaited<ReturnType<typeof scanWithVirusTotal>>;
+  error?: string;
+}> {
+  const settings = await getSettings();
+  const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+  const activeTab = tabs[0];
+  if (!activeTab?.id || !isWebUrl(activeTab.url)) {
+    return { error: 'Open a web page to run a Deep Scan.' };
+  }
+  await hydrateTabMemory(activeTab.id);
+  const vt = await scanWithVirusTotal(activeTab.url, settings.virusTotalApiKey);
+  if (!vt.error) {
+    appendTabEvent(activeTab.id, {
+      id: `vt-${Date.now()}`,
+      type: 'virustotal_hit',
+      title: vt.malicious > 0 ? `VirusTotal flagged (${vt.malicious})` : 'VirusTotal scan clean',
+      detail: `${vt.malicious} malicious · ${vt.suspicious} suspicious · ${vt.harmless} clean.`,
+      severity: vt.malicious > 0 ? 'high' : vt.suspicious > 0 ? 'warn' : 'info',
+      timestamp: Date.now(),
+    });
+  }
+  const updated = evaluateRisk({
+    url: activeTab.url,
+    settings,
+    rdap: tabRdap.get(activeTab.id),
+    pageReport: tabPageReports.get(activeTab.id),
+    runtimeEvents: tabEvents.get(activeTab.id),
+    virusTotal: vt,
+  });
+  const state: TabSecurityState = {
+    tabId: activeTab.id,
+    url: activeTab.url,
+    assessment: updated,
+    events: tabEvents.get(activeTab.id) ?? [],
+    updatedAt: Date.now(),
+  };
+  await persistTabState(state);
+  await updateBadge(activeTab.id, updated, settings.enabled);
+
+  if (vt.error) {
+    await notifyTabToast(activeTab.id, 'Deep Scan unavailable', vt.error, 'warn');
+  } else {
+    const title = vt.malicious > 0 ? `Deep Scan flagged (${vt.malicious})` : 'Deep Scan complete';
+    const detail = `${vt.malicious} malicious · ${vt.suspicious} suspicious · ${vt.harmless} clean.`;
+    await notifyTabToast(activeTab.id, title, detail, vt.malicious > 0 ? 'high' : vt.suspicious > 0 ? 'warn' : 'info');
+    await pushNotification(settings, 'deepscan', `LinkGuard: ${title}`, detail);
+  }
+
+  return { state, virusTotal: vt };
+}
+
+async function openPopupOrFallbackTab(query?: string): Promise<boolean> {
+  if (typeof chrome.action?.openPopup === 'function') {
+    try {
+      await chrome.action.openPopup();
+      return true;
+    } catch {
+      // openPopup is unavailable on older Chrome or when no browser window is focused
+    }
+  }
+  if (query) {
+    try {
+      await chrome.tabs.create({ url: chrome.runtime.getURL(`src/popup/popup.html${query}`) });
+      return true;
+    } catch {
+      // ignore tab creation failures
+    }
+  }
+  return false;
+}
+
+// ── Global Keyboard Shortcuts (chrome.commands) ───────────────────────────
+chrome.commands?.onCommand?.addListener((command) => {
+  (async () => {
+    if (command === 'trigger-deep-scan') {
+      await writeSessionValue(PENDING_COMMAND_KEY, { action: 'deep-scan', timestamp: Date.now() });
+      // Invoke openPopup before awaiting the network scan so Chrome preserves the user gesture token.
+      void openPopupOrFallbackTab();
+      const result = await runDeepScanForActiveTab();
+      await writeSessionValue(PENDING_COMMAND_KEY, {
+        action: 'deep-scan-done',
+        timestamp: Date.now(),
+        notice: result.virusTotal?.error || result.error || 'VirusTotal Deep Scan updated',
+      });
+      chrome.runtime
+        .sendMessage({
+          type: 'LG_COMMAND_EVENT',
+          action: 'deep-scan-done',
+          state: result.state,
+          virusTotal: result.virusTotal,
+          error: result.error,
+        })
+        .catch(() => {});
+      return;
+    }
+
+    if (command === 'open-rules') {
+      await writeSessionValue(PENDING_COMMAND_KEY, { action: 'open-rules', timestamp: Date.now() });
+      chrome.runtime
+        .sendMessage({ type: 'LG_COMMAND_EVENT', action: 'open-rules' })
+        .catch(() => {});
+      await openPopupOrFallbackTab('?tab=rules');
+    }
+  })();
+});
+
 // ── Layer 1: Navigation Listeners ──────────────────────────────────────────
 chrome.webNavigation.onBeforeNavigate.addListener(
   async (details) => {
@@ -560,42 +669,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
 
       case 'LG_RUN_DEEP_SCAN': {
-        const settings = await getSettings();
-        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-        const activeTab = tabs[0];
-        if (!activeTab?.id || !isWebUrl(activeTab.url)) {
-          sendResponse({ error: 'Open a web page to run a Deep Scan.' });
-          return;
-        }
-        const vt = await scanWithVirusTotal(activeTab.url, settings.virusTotalApiKey);
-        if (!vt.error) {
-          appendTabEvent(activeTab.id, {
-            id: `vt-${Date.now()}`,
-            type: 'virustotal_hit',
-            title: vt.malicious > 0 ? `VirusTotal flagged (${vt.malicious})` : 'VirusTotal scan clean',
-            detail: `${vt.malicious} malicious · ${vt.suspicious} suspicious · ${vt.harmless} clean.`,
-            severity: vt.malicious > 0 ? 'high' : vt.suspicious > 0 ? 'warn' : 'info',
-            timestamp: Date.now(),
-          });
-        }
-        const updated = evaluateRisk({
-          url: activeTab.url,
-          settings,
-          rdap: tabRdap.get(activeTab.id),
-          pageReport: tabPageReports.get(activeTab.id),
-          runtimeEvents: tabEvents.get(activeTab.id),
-          virusTotal: vt,
-        });
-        const state: TabSecurityState = {
-          tabId: activeTab.id,
-          url: activeTab.url,
-          assessment: updated,
-          events: tabEvents.get(activeTab.id) ?? [],
-          updatedAt: Date.now(),
-        };
-        await persistTabState(state);
-        await updateBadge(activeTab.id, updated, settings.enabled);
-        sendResponse({ state, virusTotal: vt });
+        const result = await runDeepScanForActiveTab();
+        sendResponse(result);
         return;
       }
 

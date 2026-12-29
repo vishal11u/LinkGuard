@@ -8,6 +8,7 @@ import {
   Copy,
   Globe,
   History,
+  Keyboard,
   Layers,
   Lock,
   Puzzle,
@@ -16,6 +17,7 @@ import {
   Terminal,
 } from 'lucide-react';
 import { PixelAccentStrip } from './PixelAssets';
+import { LINKGUARD_SHORTCUTS, formatShortcutKeys } from '../engine/shortcuts';
 
 interface HowToUseViewProps {
   onNavigate: (tab: 'popup' | 'scam' | 'rules' | 'history' | 'warning' | 'setup') => void;
@@ -423,6 +425,34 @@ export function HowToUseView({
           <PixelAccentStrip height={8} />
         </section>
       </div>
+
+      {/* Global Keyboard Shortcuts */}
+      <section className="border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A]">
+        <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 flex-wrap">
+          <span className="inline-flex items-center gap-2 font-mono text-xs font-bold uppercase text-slate-950 dark:text-white">
+            <Keyboard className="w-4 h-4 text-indigo-600 dark:text-sky-400" />
+            Global Keyboard Shortcuts
+          </span>
+          <span className="font-mono text-[10px] uppercase text-slate-500 dark:text-slate-400">
+            Remappable at chrome://extensions/shortcuts
+          </span>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800">
+          {LINKGUARD_SHORTCUTS.map((shortcut) => (
+            <div key={shortcut.id} className="p-4 flex flex-col justify-between gap-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-950 dark:text-white">{shortcut.label}</span>
+                <kbd className="border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-2 py-0.5 font-mono text-[10px] font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                  {formatShortcutKeys(shortcut)}
+                </kbd>
+              </div>
+              <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
+                {shortcut.description}
+              </p>
+            </div>
+          ))}
+        </div>
+      </section>
 
       {/* FAQ Accordion */}
       <section className="border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] divide-y divide-slate-200 dark:divide-slate-800">
