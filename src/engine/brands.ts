@@ -535,9 +535,12 @@ export function checkBrandImpersonation(
   decodedHostname: string,
   subdomain: string,
   rootDomain: string,
-  hasHomograph: boolean
+  hasHomograph: boolean,
+  customBrands: BrandEntry[] = [],
+  includeBuiltIn = true
 ): BrandCheckResult {
-  const official = isAnyOfficialDomain(rootDomain);
+  const activeBrands = includeBuiltIn ? [...customBrands, ...TARGET_BRANDS] : [...customBrands];
+  const official = activeBrands.find((brand) => isOfficialBrandDomain(rootDomain, brand));
   if (official && !hasHomograph) {
     return { matchedBrand: official.name, matchType: 'official' };
   }
@@ -550,7 +553,7 @@ export function checkBrandImpersonation(
 
   // 1. Homograph impersonation of a known brand (e.g., аpple.com -> apple)
   if (hasHomograph) {
-    for (const brand of TARGET_BRANDS) {
+    for (const brand of activeBrands) {
       for (const kw of brand.keywords) {
         if (kw.length < 4) continue;
         if (skeletonSld === kw || levenshteinDistance(skeletonSld, kw) <= 1) {
@@ -567,7 +570,7 @@ export function checkBrandImpersonation(
 
   // 2. Subdomain spoofing (e.g., amazon.com.secure-login.xyz)
   if (subdomain) {
-    for (const brand of TARGET_BRANDS) {
+    for (const brand of activeBrands) {
       if (isOfficialBrandDomain(rootDomain, brand)) continue;
       for (const officialDomain of brand.officialDomains) {
         if (
@@ -585,7 +588,7 @@ export function checkBrandImpersonation(
   }
 
   // 3. Typosquatting via Levenshtein distance (1-2 edits) on the root SLD
-  for (const brand of TARGET_BRANDS) {
+  for (const brand of activeBrands) {
     if (isOfficialBrandDomain(rootDomain, brand)) continue;
     for (const kw of brand.keywords) {
       if (kw.length < 4) continue;
@@ -644,7 +647,7 @@ export function checkBrandImpersonation(
   ];
   const combinedHost = `${skeletonSub}.${skeletonSld}`;
 
-  for (const brand of TARGET_BRANDS) {
+  for (const brand of activeBrands) {
     if (isOfficialBrandDomain(rootDomain, brand)) continue;
     for (const kw of brand.keywords) {
       if (kw.length < 5) continue;

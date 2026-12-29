@@ -6,8 +6,10 @@ import {
   Pencil,
   Plus,
   Search,
+  Settings2,
   ShieldBan,
   ShieldCheck,
+  Sparkles,
   TestTube2,
   Trash2,
   Upload,
@@ -20,6 +22,7 @@ import {
   validateDomainPattern,
 } from '../engine/riskEngine';
 import { PixelAccentStrip } from './PixelAssets';
+import { CustomSettingsPanel } from './CustomSettingsPanel';
 import { handleSpotlightMove } from '../utils/spotlight';
 
 const MAX_RULES_PER_LIST = 50;
@@ -41,12 +44,12 @@ interface DomainRulesManagerProps {
       domain?: string;
     }
   ) => void;
+  onUpdateSettings: (partial: Partial<LinkGuardSettings>) => void;
+  onOpenImportDefaults: () => void;
+  onResetAllBlank: () => void;
+  onExportFullConfig: () => void;
+  onImportFullConfigJson: (rawJson: string) => { ok: boolean; message: string };
 }
-
-const PRESET_PATTERNS: Record<RuleListKind, string[]> = {
-  block: ['*.xyz', '*.top', 'login-*.com', '*-verify.click', '*.secure-kyc.*'],
-  allow: ['*.github.com', '*.google.com', '*.mycompany.org', 'docs.*.edu'],
-};
 
 function HighlightedPattern({ pattern }: { pattern: string }) {
   const parts = pattern.split(/(\*)/g);
@@ -72,13 +75,19 @@ export function DomainRulesManager({
   settings,
   isSignedIn,
   onUpdateLists,
+  onUpdateSettings,
+  onOpenImportDefaults,
+  onResetAllBlank,
+  onExportFullConfig,
+  onImportFullConfigJson,
 }: DomainRulesManagerProps) {
+  const [sectionTab, setSectionTab] = useState<'rules' | 'custom'>('rules');
   const [targetList, setTargetList] = useState<RuleListKind>('block');
   const [inputValue, setInputValue] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const [testInput, setTestInput] = useState('https://auth.login-bank.xyz/signin');
+  const [testInput, setTestInput] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<RuleFilterType>('all');
 
@@ -504,6 +513,56 @@ export function DomainRulesManager({
 
   return (
     <div className="space-y-6">
+      {/* Sub-tab switcher: Domain Rules vs Custom Settings & Detection Lists */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] px-4 py-3">
+        <div className="inline-flex border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-900 p-0.5 gap-0.5">
+          <button
+            type="button"
+            onClick={() => setSectionTab('rules')}
+            className={`lg-pressable inline-flex items-center gap-1.5 px-3 py-1.5 font-mono text-[11px] font-bold uppercase cursor-pointer ${
+              sectionTab === 'rules'
+                ? 'bg-slate-950 text-white dark:bg-sky-500 dark:text-slate-950'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
+            }`}
+          >
+            <ShieldBan className="w-3.5 h-3.5" />
+            Domain Rules ({settings.blockList.length + settings.allowList.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setSectionTab('custom')}
+            className={`lg-pressable inline-flex items-center gap-1.5 px-3 py-1.5 font-mono text-[11px] font-bold uppercase cursor-pointer ${
+              sectionTab === 'custom'
+                ? 'bg-slate-950 text-white dark:bg-sky-500 dark:text-slate-950'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
+            }`}
+          >
+            <Settings2 className="w-3.5 h-3.5" />
+            Custom Settings &amp; Lists
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={onOpenImportDefaults}
+          className="lg-pressable lg-btn-shine inline-flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-500 text-white px-3.5 py-1.5 font-mono text-[11px] font-bold uppercase cursor-pointer"
+        >
+          <Sparkles className="w-3.5 h-3.5" />
+          Import Defaults
+        </button>
+      </div>
+
+      {sectionTab === 'custom' ? (
+        <CustomSettingsPanel
+          settings={settings}
+          onUpdateSettings={onUpdateSettings}
+          onOpenImportDefaults={onOpenImportDefaults}
+          onResetAllBlank={onResetAllBlank}
+          onExportFullConfig={onExportFullConfig}
+          onImportFullConfigJson={onImportFullConfigJson}
+        />
+      ) : (
+        <>
       {/* Top Composer + Live Tester Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Add Wildcard Rule Composer */}
@@ -611,29 +670,19 @@ export function DomainRulesManager({
               )}
             </form>
 
-            {/* Quick Presets */}
-            <div className="space-y-1.5">
-              <div className="font-mono text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">
-                Quick add wildcard presets ({targetList === 'block' ? 'Block' : 'Allow'})
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {PRESET_PATTERNS[targetList].map((preset) => {
-                  const alreadyExists = (
-                    targetList === 'block' ? settings.blockList : settings.allowList
-                  ).includes(preset);
-                  return (
-                    <button
-                      key={preset}
-                      type="button"
-                      disabled={alreadyExists}
-                      onClick={() => handleAddRule(preset, targetList)}
-                      className="lg-pressable border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 hover:border-indigo-500 dark:hover:border-sky-400 disabled:opacity-40 px-2.5 py-1 font-mono text-[11px] font-semibold cursor-pointer"
-                    >
-                      + {preset}
-                    </button>
-                  );
-                })}
-              </div>
+            {/* Opt-in defaults callout instead of hardcoded static presets */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200 dark:border-slate-800">
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                Starts empty for your own rules. Need starter patterns?
+              </span>
+              <button
+                type="button"
+                onClick={onOpenImportDefaults}
+                className="lg-pressable inline-flex items-center gap-1 border border-indigo-300 dark:border-indigo-500/40 bg-indigo-50 dark:bg-indigo-950/40 px-2.5 py-1 font-mono text-[10px] font-bold uppercase text-indigo-700 dark:text-sky-300 hover:bg-indigo-100 cursor-pointer"
+              >
+                <Sparkles className="w-3 h-3" />
+                Import Defaults
+              </button>
             </div>
 
             {notice && (
@@ -821,6 +870,8 @@ export function DomainRulesManager({
         {renderRuleList('block', filteredBlock, settings.blockList.length)}
         {renderRuleList('allow', filteredAllow, settings.allowList.length)}
       </div>
+        </>
+      )}
     </div>
   );
 }

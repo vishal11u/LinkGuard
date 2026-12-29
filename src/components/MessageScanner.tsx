@@ -1,34 +1,60 @@
-import { useState } from 'react';
-import { Loader2, ShieldAlert, ShieldCheck, Sparkles } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Loader2, Plus, ShieldAlert, ShieldCheck, Sparkles, X } from 'lucide-react';
 import { AiMessageScanResult } from '../types/ai';
+import { MessageTemplate } from '../data/defaults';
+import {
+  getCustomMessageTemplates,
+  importDefaultMessageTemplates,
+  saveCustomMessageTemplates,
+} from '../engine/customLibrary';
 import { requestAiMessageScan } from '../engine/aiClient';
 import { PixelAccentStrip, PixelScore } from './PixelAssets';
-
-const SAMPLE_MESSAGES = [
-  {
-    label: 'Fake Bank KYC SMS',
-    text: 'URGENT: Your Chase bank account has been suspended due to missing KYC. Verify immediately within 2 hours at https://chase.secure-kyc-update.xyz or your funds will be frozen.',
-  },
-  {
-    label: 'Fake Delivery Text',
-    text: 'USPS Notice: Your package could not be delivered (incomplete address). Pay a $1.99 redelivery fee now: https://usps-redelivery-fee.top/confirm',
-  },
-  {
-    label: 'ClickFix Verify Trap',
-    text: 'Unusual traffic detected. To prove you are human, press Win + R, then Ctrl + V, and press Enter to run the verification script.',
-  },
-];
 
 interface MessageScannerProps {
   onBeforeScan?: () => boolean | Promise<boolean>;
   onScanComplete?: (message: string, result: AiMessageScanResult) => void;
+  templatesVersion?: number;
 }
 
-export function MessageScanner({ onBeforeScan, onScanComplete }: MessageScannerProps = {}) {
-  const [message, setMessage] = useState(SAMPLE_MESSAGES[0].text);
+export function MessageScanner({
+  onBeforeScan,
+  onScanComplete,
+  templatesVersion = 0,
+}: MessageScannerProps = {}) {
+  const [templates, setTemplates] = useState<MessageTemplate[]>([]);
+  const [message, setMessage] = useState('');
+  const [templateLabel, setTemplateLabel] = useState('');
+  const [showSaveTemplate, setShowSaveTemplate] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<AiMessageScanResult | null>(null);
+
+  useEffect(() => {
+    getCustomMessageTemplates().then(setTemplates);
+  }, [templatesVersion]);
+
+  const handleSaveTemplate = async () => {
+    const cleanText = message.trim();
+    const cleanLabel = templateLabel.trim() || `Template ${templates.length + 1}`;
+    if (cleanText.length < 6) return;
+    const next = await saveCustomMessageTemplates([
+      { id: `tpl-${Date.now()}`, label: cleanLabel.slice(0, 40), text: cleanText },
+      ...templates,
+    ]);
+    setTemplates(next);
+    setTemplateLabel('');
+    setShowSaveTemplate(false);
+  };
+
+  const handleDeleteTemplate = async (id: string) => {
+    const next = await saveCustomMessageTemplates(templates.filter((t) => t.id !== id));
+    setTemplates(next);
+  };
+
+  const handleImportDefaults = async () => {
+    const next = await importDefaultMessageTemplates();
+    setTemplates(next);
+  };
 
   const runScan = async (textOverride?: string) => {
     const target = (textOverride ?? message).trim();
@@ -91,28 +117,94 @@ export function MessageScanner({ onBeforeScan, onScanComplete }: MessageScannerP
         </div>
 
         <div className="p-5 space-y-4">
-          <div className="flex flex-wrap gap-2">
-            {SAMPLE_MESSAGES.map((sample) => {
-              const isSelected = message === sample.text;
-              return (
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-mono text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">
+                Saved Templates ({templates.length})
+              </span>
+              <div className="flex items-center gap-1.5">
+                {message.trim().length >= 6 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowSaveTemplate((v) => !v)}
+                    className="lg-pressable inline-flex items-center gap-1 border border-emerald-300 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/35 px-2 py-1 font-mono text-[9px] font-bold uppercase text-emerald-800 dark:text-emerald-300 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    Save Template
+                  </button>
+                )}
                 <button
-                  key={sample.label}
                   type="button"
-                  onClick={() => {
-                    setMessage(sample.text);
-                    setResult(null);
-                    setError(null);
-                  }}
-                  className={`lg-pressable border px-2.5 py-1.5 font-mono text-[11px] font-semibold cursor-pointer ${
-                    isSelected
-                      ? 'border-indigo-600 bg-indigo-50 text-indigo-800 dark:border-indigo-400 dark:bg-indigo-950/50 dark:text-indigo-200 shadow-[2px_2px_0px_#6366F1]'
-                      : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 hover:border-indigo-500 hover:bg-indigo-50 dark:hover:bg-indigo-950/40'
-                  }`}
+                  onClick={handleImportDefaults}
+                  className="lg-pressable inline-flex items-center gap-1 border border-indigo-300 dark:border-indigo-500/40 bg-indigo-50 dark:bg-indigo-950/40 px-2 py-1 font-mono text-[9px] font-bold uppercase text-indigo-700 dark:text-sky-300 cursor-pointer"
                 >
-                  {sample.label}
+                  <Sparkles className="w-3 h-3" />
+                  Import Defaults
                 </button>
-              );
-            })}
+              </div>
+            </div>
+
+            {showSaveTemplate && (
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={templateLabel}
+                  onChange={(e) => setTemplateLabel(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && handleSaveTemplate()}
+                  placeholder="Template name (e.g. Fake Courier SMS)"
+                  className="flex-1 min-w-0 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 font-mono text-xs focus:outline-none focus:border-emerald-500"
+                />
+                <button
+                  type="button"
+                  onClick={handleSaveTemplate}
+                  className="lg-pressable bg-emerald-500 text-slate-950 px-3 py-1 font-mono text-[10px] font-bold uppercase cursor-pointer"
+                >
+                  Save
+                </button>
+              </div>
+            )}
+
+            {templates.length === 0 ? (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Paste your own message below, save it as a reusable template, or click <strong>Import Defaults</strong> for starter samples.
+              </p>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {templates.map((sample) => {
+                  const isSelected = message === sample.text;
+                  return (
+                    <span
+                      key={sample.id}
+                      className={`inline-flex items-center border ${
+                        isSelected
+                          ? 'border-indigo-600 bg-indigo-50 text-indigo-800 dark:border-indigo-400 dark:bg-indigo-950/50 dark:text-indigo-200 shadow-[2px_2px_0px_#6366F1]'
+                          : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMessage(sample.text);
+                          setResult(null);
+                          setError(null);
+                        }}
+                        className="px-2.5 py-1.5 font-mono text-[11px] font-semibold cursor-pointer"
+                      >
+                        {sample.label}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteTemplate(sample.id)}
+                        aria-label={`Delete ${sample.label}`}
+                        className="pr-2 pl-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </span>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <textarea

@@ -48,15 +48,69 @@ export async function getSettings(): Promise<LinkGuardSettings> {
 
 export async function saveSettings(partial: Partial<LinkGuardSettings>): Promise<LinkGuardSettings> {
   const current = await getSettings();
+  const rawCaution = partial.cautionThreshold ?? current.cautionThreshold ?? 30;
+  const rawHigh = partial.highRiskThreshold ?? current.highRiskThreshold ?? 70;
+  const cautionThreshold = Math.max(10, Math.min(80, Math.round(Number(rawCaution) || 30)));
+  const highRiskThreshold = Math.max(cautionThreshold + 10, Math.min(100, Math.round(Number(rawHigh) || 70)));
+
+  const cleanTlds = (partial.customRiskyTlds ?? current.customRiskyTlds ?? [])
+    .map((t) => t.trim().toLowerCase().replace(/^\.+/, ''))
+    .filter((t) => /^[a-z0-9-]{2,24}$/.test(t));
+
+  const cleanExts = (partial.customRiskyExtensions ?? current.customRiskyExtensions ?? [])
+    .map((e) => e.trim().toLowerCase())
+    .map((e) => (e.startsWith('.') ? e : `.${e}`))
+    .filter((e) => /^\.[a-z0-9]{1,12}$/.test(e));
+
+  const cleanPhrases = (partial.customScarewarePhrases ?? current.customScarewarePhrases ?? [])
+    .map((p) => p.trim().toLowerCase())
+    .filter((p) => p.length >= 2 && p.length <= 120);
+
+  const cleanBrands = (partial.customBrands ?? current.customBrands ?? [])
+    .filter((b) => b && b.name?.trim() && Array.isArray(b.officialDomains) && b.officialDomains.length > 0)
+    .map((b) => ({
+      name: b.name.trim().slice(0, 60),
+      keywords: Array.from(
+        new Set(
+          (Array.isArray(b.keywords) ? b.keywords : [])
+            .map((k) => k.trim().toLowerCase())
+            .filter((k) => k.length >= 2)
+        )
+      ).slice(0, 12),
+      officialDomains: Array.from(
+        new Set(
+          b.officialDomains
+            .map((d) => d.trim().toLowerCase().replace(/^https?:\/\//, '').split('/')[0])
+            .filter(Boolean)
+        )
+      ).slice(0, 12),
+    }))
+    .slice(0, 50);
+
   const next: LinkGuardSettings = {
     ...current,
     ...partial,
-    allowList: (partial.allowList ?? current.allowList)
-      .map(normalizeDomainEntry)
-      .filter(Boolean),
-    blockList: (partial.blockList ?? current.blockList)
-      .map(normalizeDomainEntry)
-      .filter(Boolean),
+    allowList: Array.from(
+      new Set(
+        (partial.allowList ?? current.allowList)
+          .map(normalizeDomainEntry)
+          .filter(Boolean)
+      )
+    ).slice(0, 50),
+    blockList: Array.from(
+      new Set(
+        (partial.blockList ?? current.blockList)
+          .map(normalizeDomainEntry)
+          .filter(Boolean)
+      )
+    ).slice(0, 50),
+    cautionThreshold,
+    highRiskThreshold,
+    customRiskyTlds: Array.from(new Set(cleanTlds)).slice(0, 100),
+    customRiskyExtensions: Array.from(new Set(cleanExts)).slice(0, 60),
+    customScarewarePhrases: Array.from(new Set(cleanPhrases)).slice(0, 100),
+    customBrands: cleanBrands,
+    useBuiltInDetectors: partial.useBuiltInDetectors ?? current.useBuiltInDetectors ?? false,
   };
   await storageSet(SETTINGS_KEY, next);
   return next;

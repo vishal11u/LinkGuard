@@ -1,6 +1,7 @@
 import {
   CheckCardData,
   CheckStatus,
+  CustomBrandRule,
   DEFAULT_SETTINGS,
   DomainInfo,
   LinkGuardSettings,
@@ -286,7 +287,11 @@ export function matchesDomainPattern(
   return re.test(host) || (root ? re.test(root) : false);
 }
 
-export function parseDomainInfo(rawUrl: string): DomainInfo {
+export function parseDomainInfo(
+  rawUrl: string,
+  customBrands: CustomBrandRule[] = [],
+  includeBuiltIn = true
+): DomainInfo {
   let normalizedInput = rawUrl.trim();
   if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(normalizedInput)) {
     normalizedInput = `https://${normalizedInput}`;
@@ -325,7 +330,9 @@ export function parseDomainInfo(rawUrl: string): DomainInfo {
     decoded,
     subdomain,
     rootDomain,
-    homographChars.length > 0
+    homographChars.length > 0,
+    customBrands,
+    includeBuiltIn
   );
 
   return {
@@ -347,7 +354,11 @@ export function parseDomainInfo(rawUrl: string): DomainInfo {
   };
 }
 
-export function inspectDownloadFilename(filename: string): {
+export function inspectDownloadFilename(
+  filename: string,
+  customRiskyExtensions: string[] = [],
+  includeBuiltIn = true
+): {
   isRisky: boolean;
   isDoubleExtension: boolean;
   matchedExtension?: string;
@@ -368,7 +379,10 @@ export function inspectDownloadFilename(filename: string): {
 
   const finalExt = `.${parts[parts.length - 1]}`;
   const prevExt = parts.length >= 3 ? `.${parts[parts.length - 2]}` : '';
-  const isRiskyExt = RISKY_EXTENSIONS.includes(finalExt);
+  const activeRiskyExts = includeBuiltIn
+    ? Array.from(new Set([...RISKY_EXTENSIONS, ...customRiskyExtensions]))
+    : customRiskyExtensions;
+  const isRiskyExt = activeRiskyExts.includes(finalExt);
 
   if (isRiskyExt && BENIGN_MEDIA_OR_DOC_EXTENSIONS.includes(prevExt)) {
     return {
@@ -398,9 +412,9 @@ function sensitivityFactor(sensitivity: Sensitivity): number {
   return 1.0;
 }
 
-export function getRiskLevel(score: number): RiskLevel {
-  if (score >= 70) return 'high';
-  if (score >= 30) return 'caution';
+export function getRiskLevel(score: number, cautionThreshold = 30, highRiskThreshold = 70): RiskLevel {
+  if (score >= highRiskThreshold) return 'high';
+  if (score >= cautionThreshold) return 'caution';
   return 'safe';
 }
 
@@ -429,7 +443,16 @@ export interface EvaluateInput {
 
 export function evaluateRisk(input: EvaluateInput): RiskAssessment {
   const settings: LinkGuardSettings = { ...DEFAULT_SETTINGS, ...(input.settings ?? {}) };
-  const domainInfo = parseDomainInfo(input.url);
+  const includeBuiltIn =
+    input.settings?.useBuiltInDetectors !== undefined
+      ? input.settings.useBuiltInDetectors
+      : true;
+  const cautionThreshold = Math.max(10, Math.min(80, settings.cautionThreshold ?? 30));
+  const highRiskThreshold = Math.max(cautionThreshold + 10, Math.min(100, settings.highRiskThreshold ?? 70));
+  const activeRiskyTlds = includeBuiltIn
+    ? new Set([...RISKY_TLDS, ...(settings.customRiskyTlds ?? []).map((t) => t.toLowerCase().replace(/^\.+/, ''))])
+    : new Set((settings.customRiskyTlds ?? []).map((t) => t.toLowerCase().replace(/^\.+/, '')));
+  const domainInfo = parseDomainInfo(input.url, settings.customBrands ?? [], includeBuiltIn);
   const root = domainInfo.rootDomain.toLowerCase();
   const signals: RiskSignal[] = [];
   const now = Date.now();
@@ -539,7 +562,7 @@ export function evaluateRisk(input: EvaluateInput): RiskAssessment {
     });
   }
 
-  if (domainInfo.tld && RISKY_TLDS.has(domainInfo.tld)) {
+  if (domainInfo.tld && activeRiskyTlds.has(domainInfo.tld)) {
     signals.push({
       id: 'url-risky-tld',
       layer: 1,
@@ -865,9 +888,9 @@ export function evaluateRisk(input: EvaluateInput): RiskAssessment {
     }
   }
 
-  const level = getRiskLevel(score);
+  const level = getRiskLevel(score, cautionThreshold, highRiskThreshold);
   const label =
-    isAllowListed && score < 30
+    isAllowListed && score < cautionThreshold
       ? 'Trusted by You'
       : isAllowListed
       ? 'Trusted Host · Active Threat'

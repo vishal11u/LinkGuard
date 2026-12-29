@@ -19,9 +19,11 @@ import {
   LogOut,
   Moon,
   MousePointerClick,
+  Plus,
   Search,
   Sparkles,
   Sun,
+  X,
 } from 'lucide-react';
 import {
   DEFAULT_SETTINGS,
@@ -46,8 +48,28 @@ import {
   saveSettings,
   scanWithVirusTotal,
 } from './engine/storage';
-import { getRiskHeatmapData } from './engine/riskHistory';
-import { EXTENSION_FILE_TREE, TEST_SCENARIOS, TestScenario } from './data/scenarios';
+import {
+  clearRiskHeatmapData,
+  getRiskHeatmapData,
+  importDefaultHeatmapData,
+} from './engine/riskHistory';
+import {
+  getCustomMessageTemplates,
+  getCustomScenarios,
+  importDefaultCustomScenarios,
+  importDefaultMessageTemplates,
+  saveCustomMessageTemplates,
+  saveCustomScenarios,
+} from './engine/customLibrary';
+import {
+  DEFAULT_CUSTOM_BRANDS,
+  DEFAULT_CUSTOM_EXTENSIONS,
+  DEFAULT_CUSTOM_PHRASES,
+  DEFAULT_CUSTOM_TLDS,
+  DEFAULT_RECOMMENDED_SETTINGS,
+  DEFAULT_RULE_PACK,
+} from './data/defaults';
+import { EXTENSION_FILE_TREE, TestScenario } from './data/scenarios';
 import { PixelAccentStrip, PixelScore, PixelShieldMark } from './components/PixelAssets';
 import { PopupApp } from './popup/PopupApp';
 import { WarningView } from './warning/WarningView';
@@ -56,6 +78,10 @@ import { AuthGateModal } from './components/AuthGateModal';
 import { HistoryLogsView } from './components/HistoryLogsView';
 import { HowToUseView } from './components/HowToUseView';
 import { DomainRulesManager } from './components/DomainRulesManager';
+import {
+  ImportDefaultsModal,
+  ImportDefaultsSelection,
+} from './components/ImportDefaultsModal';
 import { AboutUsView } from './components/AboutUsView';
 import { PrivacyPolicyView } from './components/PrivacyPolicyView';
 import { TermsView } from './components/TermsView';
@@ -123,13 +149,18 @@ export default function App() {
   const [cloudTotalScans, setCloudTotalScans] = useState(0);
   const [activeFilters, setActiveFilters] = useState<ActiveFilters>(DEFAULT_ACTIVE_FILTERS);
 
-  const initialScenario = TEST_SCENARIOS[0];
-  const [selectedScenarioId, setSelectedScenarioId] = useState<string>(initialScenario.id);
-  const [urlInput, setUrlInput] = useState(initialScenario.url);
-  const [rdap, setRdap] = useState<RdapInfo | undefined>(initialScenario.rdap);
-  const [pageReport, setPageReport] = useState<PageScanReport | undefined>(initialScenario.pageReport);
-  const [events, setEvents] = useState<RuntimeEvent[]>(initialScenario.runtimeEvents ?? []);
-  const [downloadTestName, setDownloadTestName] = useState('movie.mp4.exe');
+  const [customScenarios, setCustomScenarios] = useState<TestScenario[]>([]);
+  const [selectedScenarioId, setSelectedScenarioId] = useState<string>('');
+  const [urlInput, setUrlInput] = useState('');
+  const [newScenarioLabel, setNewScenarioLabel] = useState('');
+  const [newScenarioUrl, setNewScenarioUrl] = useState('');
+  const [showAddScenario, setShowAddScenario] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [templatesVersion, setTemplatesVersion] = useState(0);
+  const [rdap, setRdap] = useState<RdapInfo | undefined>(undefined);
+  const [pageReport, setPageReport] = useState<PageScanReport | undefined>(undefined);
+  const [events, setEvents] = useState<RuntimeEvent[]>([]);
+  const [downloadTestName, setDownloadTestName] = useState('');
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
   const [rdapLoading, setRdapLoading] = useState(false);
   const [deepScanTrigger, setDeepScanTrigger] = useState(0);
@@ -206,6 +237,7 @@ export default function App() {
       setDarkMode(isDark);
       document.documentElement.classList.toggle('dark', isDark);
     });
+    getCustomScenarios().then(setCustomScenarios);
   }, []);
 
   // Load user's cloud profile, preferences, filters, history & logs after Firebase Auth settles
@@ -248,13 +280,16 @@ export default function App() {
 
         if (profile.activeFilters) {
           setActiveFilters(profile.activeFilters);
-          const match = TEST_SCENARIOS.find((s) => s.id === profile.activeFilters.scenarioId);
-          if (match) {
-            setSelectedScenarioId(match.id);
-            setUrlInput(match.url);
-            setRdap(match.rdap);
-            setPageReport(match.pageReport);
-            setEvents(match.runtimeEvents ?? []);
+          if (profile.activeFilters.scenarioId) {
+            const localScenarios = await getCustomScenarios();
+            const match = localScenarios.find((s) => s.id === profile.activeFilters.scenarioId);
+            if (match) {
+              setSelectedScenarioId(match.id);
+              setUrlInput(match.url);
+              setRdap(match.rdap);
+              setPageReport(match.pageReport);
+              setEvents(match.runtimeEvents ?? []);
+            }
           }
         }
 
@@ -348,21 +383,27 @@ export default function App() {
     handleSettingsChange({ theme: darkMode ? 'light' : 'dark' });
   };
 
+  const hasUrlInput = urlInput.trim().length > 0;
   const assessment = useMemo(
     () =>
       evaluateRisk({
-        url: urlInput,
+        url: hasUrlInput ? urlInput : 'https://example.local',
         settings,
         rdap,
         pageReport,
         runtimeEvents: events,
       }),
-    [urlInput, settings, rdap, pageReport, events]
+    [hasUrlInput, urlInput, settings, rdap, pageReport, events]
   );
 
   const downloadInspection = useMemo(
-    () => inspectDownloadFilename(downloadTestName),
-    [downloadTestName]
+    () =>
+      inspectDownloadFilename(
+        downloadTestName,
+        settings.customRiskyExtensions ?? [],
+        settings.useBuiltInDetectors !== false
+      ),
+    [downloadTestName, settings.customRiskyExtensions, settings.useBuiltInDetectors]
   );
 
   const applyScenario = (scenario: TestScenario) => {
@@ -373,6 +414,154 @@ export default function App() {
     setEvents(scenario.runtimeEvents ?? []);
     if (user) {
       void handleFiltersChange({ scenarioId: scenario.id });
+    }
+  };
+
+  const handleSaveCurrentScenario = async () => {
+    const rawUrl = (newScenarioUrl.trim() || urlInput.trim());
+    if (!rawUrl) return;
+    const cleanUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+    const previewRoot = evaluateRisk({ url: cleanUrl, settings }).rootDomain;
+    const label = newScenarioLabel.trim() || previewRoot || cleanUrl.slice(0, 32);
+    const created: TestScenario = {
+      id: `custom-${Date.now()}`,
+      label: label.slice(0, 48),
+      category: 'Custom Saved',
+      description: cleanUrl.slice(0, 120),
+      url: cleanUrl,
+      rdap: cleanUrl === urlInput.trim() ? rdap : undefined,
+      pageReport: cleanUrl === urlInput.trim() ? pageReport : undefined,
+      runtimeEvents: cleanUrl === urlInput.trim() && events.length > 0 ? events : undefined,
+    };
+    const next = await saveCustomScenarios([created, ...customScenarios]);
+    setCustomScenarios(next);
+    setSelectedScenarioId(created.id);
+    setUrlInput(cleanUrl);
+    setNewScenarioLabel('');
+    setNewScenarioUrl('');
+    setShowAddScenario(false);
+    showShortcutToast(`Saved scenario "${created.label}"`);
+  };
+
+  const handleDeleteScenario = async (id: string) => {
+    const next = await saveCustomScenarios(customScenarios.filter((s) => s.id !== id));
+    setCustomScenarios(next);
+    if (selectedScenarioId === id) setSelectedScenarioId('');
+  };
+
+  const handleImportDefaults = async (selection: ImportDefaultsSelection) => {
+    const partial: Partial<LinkGuardSettings> = {};
+    if (selection.settings) {
+      Object.assign(partial, DEFAULT_RECOMMENDED_SETTINGS);
+    }
+    if (selection.rules) {
+      partial.blockList = Array.from(new Set([...settings.blockList, ...DEFAULT_RULE_PACK.blockList])).slice(0, 50);
+      partial.allowList = Array.from(new Set([...settings.allowList, ...DEFAULT_RULE_PACK.allowList])).slice(0, 50);
+    }
+    if (selection.detectors) {
+      partial.customRiskyTlds = Array.from(
+        new Set([...(settings.customRiskyTlds ?? []), ...DEFAULT_CUSTOM_TLDS])
+      );
+      partial.customRiskyExtensions = Array.from(
+        new Set([...(settings.customRiskyExtensions ?? []), ...DEFAULT_CUSTOM_EXTENSIONS])
+      );
+      partial.customScarewarePhrases = Array.from(
+        new Set([...(settings.customScarewarePhrases ?? []), ...DEFAULT_CUSTOM_PHRASES])
+      );
+      const existingNames = new Set((settings.customBrands ?? []).map((b) => b.name.toLowerCase()));
+      partial.customBrands = [
+        ...(settings.customBrands ?? []),
+        ...DEFAULT_CUSTOM_BRANDS.filter((b) => !existingNames.has(b.name.toLowerCase())),
+      ];
+    }
+    if (Object.keys(partial).length > 0) {
+      await handleSettingsChange(partial);
+    }
+    if (selection.scenarios) {
+      const nextScenarios = await importDefaultCustomScenarios();
+      setCustomScenarios(nextScenarios);
+    }
+    if (selection.messages) {
+      await importDefaultMessageTemplates();
+      setTemplatesVersion((v) => v + 1);
+    }
+    if (selection.heatmap) {
+      await importDefaultHeatmapData();
+    }
+    showShortcutToast('Imported selected defaults');
+  };
+
+  const handleResetAllBlank = async () => {
+    await handleSettingsChange({
+      ...DEFAULT_SETTINGS,
+      theme: settings.theme,
+      virusTotalApiKey: settings.virusTotalApiKey,
+      allowList: [],
+      blockList: [],
+      customRiskyTlds: [],
+      customRiskyExtensions: [],
+      customScarewarePhrases: [],
+      customBrands: [],
+    });
+    await saveCustomScenarios([]);
+    setCustomScenarios([]);
+    await saveCustomMessageTemplates([]);
+    setTemplatesVersion((v) => v + 1);
+    await clearRiskHeatmapData();
+    setSelectedScenarioId('');
+    setUrlInput('');
+    setRdap(undefined);
+    setPageReport(undefined);
+    setEvents([]);
+    showShortcutToast('Reset app to clean blank state');
+  };
+
+  const handleExportFullConfig = async () => {
+    const [scenarios, messages] = await Promise.all([
+      getCustomScenarios(),
+      getCustomMessageTemplates(),
+    ]);
+    const payload = {
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      settings: {
+        ...settings,
+        virusTotalApiKey: '',
+      },
+      customScenarios: scenarios,
+      customMessageTemplates: messages,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const href = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = href;
+    a.download = 'linkguard-custom-config.json';
+    a.click();
+    URL.revokeObjectURL(href);
+  };
+
+  const handleImportFullConfigJson = (rawJson: string): { ok: boolean; message: string } => {
+    try {
+      const parsed = JSON.parse(rawJson);
+      if (!parsed || typeof parsed !== 'object') {
+        return { ok: false, message: 'Invalid JSON configuration file.' };
+      }
+      if (parsed.settings && typeof parsed.settings === 'object') {
+        const safeSettings = { ...parsed.settings };
+        delete safeSettings.virusTotalApiKey;
+        void handleSettingsChange(safeSettings);
+      }
+      if (Array.isArray(parsed.customScenarios)) {
+        void saveCustomScenarios(parsed.customScenarios).then(setCustomScenarios);
+      }
+      if (Array.isArray(parsed.customMessageTemplates)) {
+        void saveCustomMessageTemplates(parsed.customMessageTemplates).then(() =>
+          setTemplatesVersion((v) => v + 1)
+        );
+      }
+      return { ok: true, message: 'Custom configuration imported successfully.' };
+    } catch {
+      return { ok: false, message: 'Could not parse JSON file.' };
     }
   };
 
@@ -741,25 +930,27 @@ export default function App() {
 
   const badge = !settings.enabled
     ? { text: 'OFF', bg: 'bg-slate-200 text-slate-900 border-slate-400', pixel: '#64748B' }
-    : assessment.score >= 70
+    : !hasUrlInput
+    ? { text: 'IDLE', bg: 'bg-slate-100 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-600', pixel: '#6366F1' }
+    : assessment.level === 'high'
     ? { text: '✕', bg: 'bg-rose-500 text-white border-rose-600', pixel: '#E11D48' }
-    : assessment.score >= 30
+    : assessment.level === 'caution'
     ? { text: '!', bg: 'bg-amber-400 text-slate-950 border-amber-500', pixel: '#D97706' }
     : { text: 'OK', bg: 'bg-emerald-500 text-slate-950 border-emerald-600', pixel: '#059669' };
 
-  const riskBarColor = !settings.enabled
+  const riskBarColor = !settings.enabled || !hasUrlInput
     ? 'bg-slate-400'
-    : assessment.score >= 70
+    : assessment.level === 'high'
     ? 'bg-rose-500'
-    : assessment.score >= 30
+    : assessment.level === 'caution'
     ? 'bg-amber-400'
     : 'bg-emerald-500';
 
-  const popupAura = !settings.enabled
+  const popupAura = !settings.enabled || !hasUrlInput
     ? ''
-    : assessment.score >= 70
+    : assessment.level === 'high'
     ? 'shadow-[0_0_48px_-14px_rgba(244,63,94,0.42)]'
-    : assessment.score >= 30
+    : assessment.level === 'caution'
     ? 'shadow-[0_0_48px_-14px_rgba(245,158,11,0.36)]'
     : 'shadow-[0_0_48px_-14px_rgba(16,185,129,0.32)]';
 
@@ -934,12 +1125,28 @@ export default function App() {
                 <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
                   Test live URLs, inspect suspicious SMS or ClickFix messages with AI, trigger DOM &amp; download traps, and preview the live extension popup.
                 </p>
+                <div className="pt-1 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setImportModalOpen(true)}
+                    className="lg-pressable lg-btn-shine inline-flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-500 text-white px-3 py-1.5 font-mono text-[11px] font-bold uppercase cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    Import Defaults
+                  </button>
+                  <Link
+                    to="/rules"
+                    className="lg-pressable inline-flex items-center gap-1.5 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 font-mono text-[11px] font-bold uppercase text-slate-800 dark:text-slate-200 hover:border-sky-500"
+                  >
+                    Custom Settings &amp; Rules
+                  </Link>
+                </div>
               </div>
 
               <div className="flex items-center gap-4 border border-slate-950 dark:border-slate-600 bg-white dark:bg-[#0B1120] px-4 py-3 shrink-0 self-start md:self-auto transition-colors duration-300">
                 <PixelScore
-                  value={assessment.score}
-                  paused={!settings.enabled}
+                  value={hasUrlInput ? assessment.score : 0}
+                  paused={!settings.enabled || !hasUrlInput}
                   pixelSize={6}
                   color={badge.pixel}
                 />
@@ -956,7 +1163,7 @@ export default function App() {
                   <div className="h-1.5 w-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
                     <div
                       className={`h-full transition-[width,background-color] duration-500 ease-out ${riskBarColor}`}
-                      style={{ width: settings.enabled ? `${Math.max(4, assessment.score)}%` : '0%' }}
+                      style={{ width: settings.enabled && hasUrlInput ? `${Math.max(4, assessment.score)}%` : '0%' }}
                     />
                   </div>
                 </div>
@@ -1004,7 +1211,7 @@ export default function App() {
                         setSelectedScenarioId('');
                         setUrlInput(e.target.value);
                       }}
-                      placeholder="https://xn--80ak6aa92e.com"
+                      placeholder="https://example.com"
                       className="w-full bg-white dark:bg-slate-900 pl-9 pr-3 py-2.5 font-mono text-sm text-slate-950 dark:text-white placeholder:text-slate-400 focus:outline-none"
                     />
                   </div>
@@ -1017,52 +1224,123 @@ export default function App() {
                 </form>
               </section>
 
-              {/* Preset Scenarios */}
+              {/* Custom Saved Scenarios (starts empty, opt-in Import Defaults) */}
               <section className="p-5 space-y-3">
-                <div className="flex items-baseline justify-between gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="font-mono text-xs font-bold uppercase tracking-wider text-slate-950 dark:text-white">
-                    02 · Interactive test scenarios
+                    02 · Saved URL scenarios ({customScenarios.length})
                   </h2>
-                  <Link
-                    to="/scam-check"
-                    className="inline-flex items-center gap-1 font-mono text-[11px] font-bold text-indigo-600 hover:underline dark:text-indigo-400"
-                  >
-                    <Sparkles className="w-3 h-3" />
-                    Try AI Message Scanner
-                  </Link>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAddScenario((v) => {
+                          const nextOpen = !v;
+                          if (nextOpen && !newScenarioUrl && urlInput.trim()) {
+                            setNewScenarioUrl(urlInput.trim());
+                          }
+                          return nextOpen;
+                        });
+                      }}
+                      className="lg-pressable inline-flex items-center gap-1 border border-emerald-300 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/35 px-2 py-1 font-mono text-[10px] font-bold uppercase text-emerald-800 dark:text-emerald-300 cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" />
+                      {hasUrlInput ? 'Save / Add' : 'Add Scenario'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setImportModalOpen(true)}
+                      className="lg-pressable inline-flex items-center gap-1 border border-indigo-300 dark:border-indigo-500/40 bg-indigo-50 dark:bg-indigo-950/40 px-2 py-1 font-mono text-[10px] font-bold uppercase text-indigo-700 dark:text-sky-300 cursor-pointer"
+                    >
+                      <Sparkles className="w-3 h-3" />
+                      Import Defaults
+                    </button>
+                  </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {TEST_SCENARIOS.map((sc, idx) => {
-                    const active = selectedScenarioId === sc.id;
-                    const isSafe = sc.id === 'safe';
-                    const staggerClass = `lg-stagger-${Math.min(idx + 1, 6)}`;
-                    return (
-                      <button
-                        key={sc.id}
-                        type="button"
-                        onClick={() => applyScenario(sc)}
-                        className={`lg-pressable lg-enter ${staggerClass} text-left border p-3.5 cursor-pointer ${
-                          active
-                            ? isSafe
-                              ? 'border-emerald-600 bg-emerald-50 dark:bg-emerald-950/35 dark:border-emerald-400 shadow-[3px_3px_0px_#10B981]'
-                              : 'border-rose-500 bg-rose-50 dark:bg-rose-950/35 dark:border-rose-400 shadow-[3px_3px_0px_#F43F5E]'
-                            : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 hover:border-slate-950 dark:hover:border-sky-400 hover:bg-white dark:hover:bg-slate-900'
-                        }`}
-                      >
-                        <div className="font-mono text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">
-                          {sc.category}
+                {showAddScenario && (
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      value={newScenarioLabel}
+                      onChange={(e) => setNewScenarioLabel(e.target.value)}
+                      onKeyDown={(e) => e.key === 'Enter' && handleSaveCurrentScenario()}
+                      placeholder="Label (e.g. Company Login)"
+                      className="sm:w-48 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 font-mono text-xs focus:outline-none focus:border-emerald-500"
+                    />
+                    <input
+                      type="text"
+                      value={newScenarioUrl}
+                      onChange={(e) => setNewScenarioUrl(e.target.value)}
+                      onKeyDown={(e) => e.key === 'Enter' && handleSaveCurrentScenario()}
+                      placeholder="https://example.com"
+                      className="flex-1 min-w-0 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 font-mono text-xs focus:outline-none focus:border-emerald-500"
+                    />
+                    <button
+                      type="button"
+                      disabled={!(newScenarioUrl.trim() || urlInput.trim())}
+                      onClick={handleSaveCurrentScenario}
+                      className="lg-pressable bg-emerald-500 disabled:opacity-40 text-slate-950 px-3 py-1.5 font-mono text-[10px] font-bold uppercase cursor-pointer shrink-0"
+                    >
+                      Save
+                    </button>
+                  </div>
+                )}
+
+                {customScenarios.length === 0 ? (
+                  <div className="border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/40 p-5 text-center space-y-2">
+                    <p className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                      No saved scenarios yet
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Enter any URL above to inspect and save it as your own scenario, or click <strong>Import Defaults</strong> to load starter examples.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {customScenarios.map((sc, idx) => {
+                      const active = selectedScenarioId === sc.id;
+                      const isSafe = sc.id === 'safe';
+                      const staggerClass = `lg-stagger-${Math.min(idx + 1, 6)}`;
+                      return (
+                        <div
+                          key={sc.id}
+                          className={`lg-enter ${staggerClass} relative border p-3.5 transition-all ${
+                            active
+                              ? isSafe
+                                ? 'border-emerald-600 bg-emerald-50 dark:bg-emerald-950/35 dark:border-emerald-400 shadow-[3px_3px_0px_#10B981]'
+                                : 'border-rose-500 bg-rose-50 dark:bg-rose-950/35 dark:border-rose-400 shadow-[3px_3px_0px_#F43F5E]'
+                              : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 hover:border-slate-950 dark:hover:border-sky-400 hover:bg-white dark:hover:bg-slate-900'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteScenario(sc.id)}
+                            aria-label={`Delete ${sc.label}`}
+                            className="absolute top-2.5 right-2.5 p-0.5 text-slate-400 hover:text-rose-600 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => applyScenario(sc)}
+                            className="w-full text-left pr-5 cursor-pointer"
+                          >
+                            <div className="font-mono text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">
+                              {sc.category}
+                            </div>
+                            <div className="text-sm font-extrabold mt-0.5 text-slate-950 dark:text-white">
+                              {sc.label}
+                            </div>
+                            <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 leading-snug break-all">
+                              {sc.description}
+                            </p>
+                          </button>
                         </div>
-                        <div className="text-sm font-extrabold mt-0.5 text-slate-950 dark:text-white">
-                          {sc.label}
-                        </div>
-                        <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 leading-snug">
-                          {sc.description}
-                        </p>
-                      </button>
-                    );
-                  })}
-                </div>
+                      );
+                    })}
+                  </div>
+                )}
               </section>
 
               {/* Simulate Layer 2 & 3 Traps */}
@@ -1126,18 +1404,22 @@ export default function App() {
                     value={downloadTestName}
                     onChange={(e) => setDownloadTestName(e.target.value)}
                     className="flex-1 min-w-0 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 font-mono text-xs focus:outline-none focus:border-sky-500"
-                    placeholder="invoice.pdf.exe"
+                    placeholder="filename.ext"
                   />
                   <span
                     className={`border px-2 py-1 font-mono text-[10px] font-bold uppercase whitespace-nowrap ${
-                      downloadInspection.isDoubleExtension
+                      !downloadTestName.trim()
+                        ? 'border-slate-300 bg-slate-100 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                        : downloadInspection.isDoubleExtension
                         ? 'border-rose-300 bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-200'
                         : downloadInspection.isRisky
                         ? 'border-amber-300 bg-amber-100 text-amber-900 dark:bg-amber-500/20 dark:text-amber-200'
                         : 'border-emerald-300 bg-emerald-100 text-emerald-900 dark:bg-emerald-500/20 dark:text-emerald-200'
                     }`}
                   >
-                    {downloadInspection.isDoubleExtension
+                    {!downloadTestName.trim()
+                      ? 'Ready'
+                      : downloadInspection.isDoubleExtension
                       ? 'Double Ext Blocked'
                       : downloadInspection.isRisky
                       ? `Risky ${downloadInspection.matchedExtension}`
@@ -1194,7 +1476,9 @@ export default function App() {
               <div className="w-[380px] max-w-full border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] px-3 py-2 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0 font-mono text-xs text-slate-700 dark:text-slate-300 truncate">
                   <Globe className="w-3.5 h-3.5 text-sky-500 shrink-0" />
-                  <span className="truncate font-semibold">{assessment.domainInfo.decodedHostname}</span>
+                  <span className="truncate font-semibold">
+                    {hasUrlInput ? assessment.domainInfo.decodedHostname : 'No URL scanned yet'}
+                  </span>
                 </div>
                 <span key={badge.text} className={`lg-pop border px-1.5 py-0.5 font-mono text-[10px] font-bold shrink-0 ${badge.bg}`}>
                   {badge.text}
@@ -1239,9 +1523,11 @@ export default function App() {
                 onPreviewDeepScan={handleDeepScan}
                 onPreviewClearCache={clearAssessmentCache}
                 onOpenFullRules={() => navigateToTab('rules')}
+                onOpenImportDefaults={() => setImportModalOpen(true)}
+                previewEmpty={!hasUrlInput}
               />
 
-              {assessment.score >= 70 && (
+              {hasUrlInput && assessment.score >= 70 && (
                 <Link
                   to="/warning"
                   className="w-[380px] max-w-full border border-rose-600 bg-rose-500 hover:bg-rose-600 py-2 font-mono text-xs font-bold uppercase text-white text-center transition-colors"
@@ -1259,13 +1545,14 @@ export default function App() {
             path="/scam-check"
             element={
               <MessageScanner
+                templatesVersion={templatesVersion}
                 onBeforeScan={() => requireQuota('run unlimited AI message checks', 'ai_message')}
                 onScanComplete={handleMessageScanSaved}
               />
             }
           />
 
-          {/* ── ROUTE 3: Custom Wildcard Domain Rules Manager ── */}
+          {/* ── ROUTE 3: Custom Wildcard Domain Rules & Custom Settings Manager ── */}
           <Route
             path="/rules"
             element={
@@ -1278,6 +1565,11 @@ export default function App() {
                     void persistLog(logEntry);
                   }
                 }}
+                onUpdateSettings={(partial) => void handleSettingsChange(partial)}
+                onOpenImportDefaults={() => setImportModalOpen(true)}
+                onResetAllBlank={() => void handleResetAllBlank()}
+                onExportFullConfig={() => void handleExportFullConfig()}
+                onImportFullConfigJson={handleImportFullConfigJson}
               />
             }
           />
@@ -1308,24 +1600,41 @@ export default function App() {
           <Route
             path="/warning"
             element={
-              <WarningView
-                compact
-                assessment={
-                  assessment.signals.length > 0
-                    ? assessment
-                    : evaluateRisk({
-                        url: TEST_SCENARIOS[0].url,
-                        settings,
-                        rdap: TEST_SCENARIOS[0].rdap,
-                        pageReport: TEST_SCENARIOS[0].pageReport,
-                      })
-                }
-                onGoBack={() => navigate('/')}
-                onTrustAnyway={() => {
-                  handleTrust(assessment.rootDomain);
-                  navigate('/');
-                }}
-              />
+              hasUrlInput ? (
+                <WarningView
+                  compact
+                  assessment={assessment}
+                  onGoBack={() => navigate('/')}
+                  onTrustAnyway={() => {
+                    handleTrust(assessment.rootDomain);
+                    navigate('/');
+                  }}
+                />
+              ) : (
+                <div className="border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] shadow-[5px_5px_0px_#F43F5E] p-10 text-center space-y-4">
+                  <h2 className="text-xl font-extrabold text-slate-950 dark:text-white">
+                    No active warning yet
+                  </h2>
+                  <p className="text-sm text-slate-600 dark:text-slate-300 max-w-md mx-auto">
+                    Scan a URL on the Live Popup tab or import starter scenarios to preview how the blocked-site warning screen looks.
+                  </p>
+                  <div className="flex flex-wrap justify-center gap-2">
+                    <Link
+                      to="/"
+                      className="lg-pressable bg-slate-950 dark:bg-sky-500 text-white dark:text-slate-950 px-4 py-2 font-mono text-xs font-bold uppercase"
+                    >
+                      Go to Live Popup
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={() => setImportModalOpen(true)}
+                      className="lg-pressable bg-indigo-600 text-white px-4 py-2 font-mono text-xs font-bold uppercase cursor-pointer"
+                    >
+                      Import Defaults
+                    </button>
+                  </div>
+                </div>
+              )
             }
           />
 
@@ -1594,6 +1903,11 @@ export default function App() {
       </footer>
 
       <AuthGateModal />
+      <ImportDefaultsModal
+        open={importModalOpen}
+        onClose={() => setImportModalOpen(false)}
+        onImport={handleImportDefaults}
+      />
 
       {shortcutToast && (
         <div

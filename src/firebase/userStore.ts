@@ -33,7 +33,7 @@ export const DEFAULT_ACTIVE_FILTERS: ActiveFilters = {
   historyLevel: 'all',
   historySource: 'all',
   logSeverity: 'all',
-  scenarioId: 'homograph',
+  scenarioId: '',
 };
 
 export interface CloudUserProfile {

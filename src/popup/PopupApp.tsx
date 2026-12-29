@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Check,
   ChevronDown,
   ChevronRight,
   Loader2,
   Send,
+  ShieldCheck,
   Sparkles,
 } from 'lucide-react';
 import {
@@ -15,8 +17,16 @@ import {
   TabSecurityState,
 } from '../types/linkguard';
 import { AiChatTurn, AiSiteBrief } from '../types/ai';
-import { evaluateRisk } from '../engine/riskEngine';
+import { evaluateRisk, matchesDomainPattern, normalizeDomainEntry } from '../engine/riskEngine';
 import { getSettings, saveSettings, scanWithVirusTotal } from '../engine/storage';
+import {
+  DEFAULT_CUSTOM_BRANDS,
+  DEFAULT_CUSTOM_EXTENSIONS,
+  DEFAULT_CUSTOM_PHRASES,
+  DEFAULT_CUSTOM_TLDS,
+  DEFAULT_RECOMMENDED_SETTINGS,
+  DEFAULT_RULE_PACK,
+} from '../data/defaults';
 import { getOptionalApiBase, requestAiSiteBrief, streamAiAdvisorAnswer } from '../engine/aiClient';
 import { QuotaActionKind } from '../engine/deviceId';
 import {
@@ -61,6 +71,8 @@ interface PopupAppProps {
     onSignOutClick?: () => void;
   };
   onOpenFullRules?: () => void;
+  onOpenImportDefaults?: () => void;
+  previewEmpty?: boolean;
   externalDeepScanTrigger?: number;
   onDeepScanTriggerConsumed?: () => void;
 }
@@ -172,6 +184,8 @@ export function PopupApp({
   onAiQuestionComplete,
   accountStatus,
   onOpenFullRules,
+  onOpenImportDefaults,
+  previewEmpty = false,
   externalDeepScanTrigger,
   onDeepScanTriggerConsumed,
 }: PopupAppProps) {
@@ -221,7 +235,9 @@ export function PopupApp({
           : topSig?.layer === 2
           ? 'DOM'
           : 'URL';
-      recordRiskSample(previewAssessment.score, cat).then(setHeatmapData);
+      if (previewAssessment.rootDomain && previewAssessment.rootDomain !== 'example.local') {
+        recordRiskSample(previewAssessment.score, cat).then(setHeatmapData);
+      }
     }
   }, [previewAssessment?.url, previewAssessment?.score]);
 
@@ -346,17 +362,61 @@ export function PopupApp({
     setSettings(next);
   };
 
+  const handleImportDefaultsClick = async () => {
+    if (onOpenImportDefaults) {
+      onOpenImportDefaults();
+      return;
+    }
+    const existingNames = new Set((settings.customBrands ?? []).map((b) => b.name.toLowerCase()));
+    await handleUpdateSettings({
+      ...DEFAULT_RECOMMENDED_SETTINGS,
+      allowList: Array.from(new Set([...settings.allowList, ...DEFAULT_RULE_PACK.allowList])).slice(0, 50),
+      blockList: Array.from(new Set([...settings.blockList, ...DEFAULT_RULE_PACK.blockList])).slice(0, 50),
+      customRiskyTlds: Array.from(new Set([...(settings.customRiskyTlds ?? []), ...DEFAULT_CUSTOM_TLDS])),
+      customRiskyExtensions: Array.from(
+        new Set([...(settings.customRiskyExtensions ?? []), ...DEFAULT_CUSTOM_EXTENSIONS])
+      ),
+      customScarewarePhrases: Array.from(
+        new Set([...(settings.customScarewarePhrases ?? []), ...DEFAULT_CUSTOM_PHRASES])
+      ),
+      customBrands: [
+        ...(settings.customBrands ?? []),
+        ...DEFAULT_CUSTOM_BRANDS.filter((b) => !existingNames.has(b.name.toLowerCase())),
+      ],
+    });
+    showNotice('Starter defaults imported');
+  };
+
+  const currentRootDomain =
+    !previewEmpty && assessment?.rootDomain
+      ? normalizeDomainEntry(assessment.rootDomain)
+      : '';
+  const isExactWhitelisted =
+    Boolean(currentRootDomain) &&
+    settings.allowList.some((entry) => normalizeDomainEntry(entry) === currentRootDomain);
+  const isPatternWhitelisted =
+    Boolean(currentRootDomain) &&
+    !isExactWhitelisted &&
+    settings.allowList.some((entry) => matchesDomainPattern(currentRootDomain, entry));
+  const isWhitelisted = isExactWhitelisted || isPatternWhitelisted;
+
   const handleTrust = async () => {
-    if (!assessment) return;
+    if (!assessment || previewEmpty) return;
+    const domain = normalizeDomainEntry(assessment.rootDomain);
+    if (!domain) return;
+    if (!settings.allowList.some((entry) => normalizeDomainEntry(entry) === domain) && settings.allowList.length >= 50) {
+      showNotice('Allow List limit (50) reached');
+      return;
+    }
     if (isControlled && onPreviewTrust) {
-      onPreviewTrust(assessment.rootDomain);
-      showNotice(`Trusted ${assessment.rootDomain}`);
+      onPreviewTrust(domain);
+      showNotice(`Whitelisted ${domain}`);
       return;
     }
     if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
       const res: any = await chrome.runtime.sendMessage({
         type: 'LG_TRUST_DOMAIN',
-        domain: assessment.rootDomain,
+        domain,
         url: assessment.url,
       });
       if (res?.settings) setSettings(res.settings);
@@ -364,8 +424,36 @@ export function PopupApp({
         setAssessment(res.state.assessment);
         setEvents(res.state.events ?? []);
       }
-      showNotice(`Added ${assessment.rootDomain} to Allow List`);
+      showNotice(`Whitelisted ${domain}`);
+      return;
     }
+    const allowList = Array.from(new Set([...settings.allowList, domain]));
+    const blockList = settings.blockList.filter((d) => normalizeDomainEntry(d) !== domain);
+    const next = await saveSettings({ allowList, blockList });
+    setSettings(next);
+    setAssessment(evaluateRisk({ url: assessment.url, settings: next, rdap: assessment.rdap, pageReport: assessment.pageReport, runtimeEvents: events }));
+    showNotice(`Whitelisted ${domain}`);
+  };
+
+  const handleToggleWhitelist = async () => {
+    if (!assessment || previewEmpty || !currentRootDomain) return;
+    if (isExactWhitelisted) {
+      const allowList = settings.allowList.filter(
+        (entry) => normalizeDomainEntry(entry) !== currentRootDomain
+      );
+      await handleUpdateSettings({ allowList });
+      if (!isControlled && !(typeof chrome !== 'undefined' && chrome.runtime?.sendMessage)) {
+        const next = { ...settings, allowList };
+        setAssessment(evaluateRisk({ url: assessment.url, settings: next, rdap: assessment.rdap, pageReport: assessment.pageReport, runtimeEvents: events }));
+      }
+      showNotice(`Removed ${currentRootDomain} from Allow List`);
+      return;
+    }
+    if (isPatternWhitelisted) {
+      showNotice(`Matched by wildcard rule in Allow List`);
+      return;
+    }
+    await handleTrust();
   };
 
   const handleBlock = async () => {
@@ -529,6 +617,14 @@ export function PopupApp({
         label: 'Paused',
         bar: 'bg-slate-400',
       }
+    : previewEmpty
+    ? {
+        pixel: '#6366F1',
+        headerBg: 'bg-gradient-to-br from-slate-50 via-white to-indigo-50/40 dark:from-slate-900 dark:via-[#0F172A] dark:to-indigo-950/30',
+        pill: 'bg-slate-100 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-200 dark:border-slate-600',
+        label: 'Idle',
+        bar: 'bg-slate-400',
+      }
     : assessment?.level === 'high'
     ? {
         pixel: '#E11D48',
@@ -644,10 +740,48 @@ export function PopupApp({
                   {mood.label}
                 </span>
               </div>
-              <div className="font-mono text-sm font-bold break-all leading-tight">
-                {assessment ? assessment.rootDomain : isInternalPage ? 'browser://internal' : 'Scanning...'}
+              <div className="flex items-center gap-2 flex-wrap">
+                <div className="font-mono text-sm font-bold break-all leading-tight">
+                  {previewEmpty
+                    ? 'No URL scanned yet'
+                    : assessment
+                    ? assessment.rootDomain
+                    : isInternalPage
+                    ? 'browser://internal'
+                    : 'Scanning...'}
+                </div>
+                {!previewEmpty && !isInternalPage && currentRootDomain && (
+                  <button
+                    type="button"
+                    onClick={handleToggleWhitelist}
+                    title={
+                      isExactWhitelisted
+                        ? `Remove ${currentRootDomain} from Allow List`
+                        : isPatternWhitelisted
+                        ? `${currentRootDomain} is matched by a wildcard Allow List rule`
+                        : `Instantly whitelist ${currentRootDomain}`
+                    }
+                    className={`lg-pressable inline-flex items-center gap-1 border px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase leading-none cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                      isWhitelisted
+                        ? 'border-emerald-600 bg-emerald-500 text-slate-950 dark:border-emerald-400'
+                        : 'border-emerald-300 dark:border-emerald-500/50 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-500 hover:text-slate-950 hover:border-emerald-600'
+                    }`}
+                  >
+                    {isWhitelisted ? (
+                      <>
+                        <Check className="w-2.5 h-2.5" />
+                        {isPatternWhitelisted ? 'Allowed' : 'Whitelisted'}
+                      </>
+                    ) : (
+                      <>
+                        <ShieldCheck className="w-2.5 h-2.5" />
+                        Whitelist
+                      </>
+                    )}
+                  </button>
+                )}
               </div>
-              {assessment?.domainInfo.isPunycode && (
+              {!previewEmpty && assessment?.domainInfo.isPunycode && (
                 <div className="text-[10px] font-semibold text-rose-700 dark:text-rose-300 mt-0.5">
                   IDN decodes to <span className="font-mono underline">{assessment.domainInfo.decodedHostname}</span>
                 </div>
@@ -657,8 +791,8 @@ export function PopupApp({
 
           <div className="flex flex-col items-end shrink-0 pt-0.5">
             <PixelScore
-              value={assessment?.score ?? 0}
-              paused={!settings.enabled}
+              value={previewEmpty ? 0 : assessment?.score ?? 0}
+              paused={!settings.enabled || previewEmpty}
               pixelSize={7}
               color={mood.pixel}
             />
@@ -670,15 +804,20 @@ export function PopupApp({
               role="progressbar"
               aria-valuemin={0}
               aria-valuemax={100}
-              aria-valuenow={settings.enabled ? Math.max(0, Math.min(100, assessment?.score ?? 0)) : 0}
+              aria-valuenow={
+                settings.enabled && !previewEmpty
+                  ? Math.max(0, Math.min(100, assessment?.score ?? 0))
+                  : 0
+              }
               aria-label="Risk score gauge"
             >
               <div
                 className={`h-full transition-[width,background-color] duration-500 ease-out ${mood.bar}`}
                 style={{
-                  width: settings.enabled
-                    ? `${Math.max(0, Math.min(100, assessment?.score ?? 0))}%`
-                    : '0%',
+                  width:
+                    settings.enabled && !previewEmpty
+                      ? `${Math.max(0, Math.min(100, assessment?.score ?? 0))}%`
+                      : '0%',
                 }}
               />
             </div>
@@ -686,7 +825,7 @@ export function PopupApp({
         </div>
 
         {/* Visual 3-Layer Risk Contribution Bar */}
-        {assessment && (
+        {assessment && !previewEmpty && (
           <div className="grid grid-cols-3 gap-1.5 px-4 pb-3">
             {(
               [
@@ -753,6 +892,7 @@ export function PopupApp({
             onUpdate={handleUpdateSettings}
             onClearCache={handleClearCache}
             onOpenFullRules={onOpenFullRules}
+            onOpenImportDefaults={handleImportDefaultsClick}
           />
         ) : activeTab === 'ai' ? (
           <div className="p-3.5 space-y-3 lg-enter">
@@ -766,7 +906,7 @@ export function PopupApp({
                 <button
                   type="button"
                   onClick={handleRunAiBrief}
-                  disabled={!assessment || aiBriefLoading}
+                  disabled={!assessment || previewEmpty || aiBriefLoading}
                   className="bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-mono text-[10px] font-bold uppercase px-2.5 py-1 cursor-pointer transition-colors"
                 >
                   {aiBriefLoading ? 'Analyzing...' : aiBrief ? 'Refresh' : 'Explain Site'}
@@ -787,8 +927,14 @@ export function PopupApp({
 
               {!aiBrief && !aiBriefLoading && !aiError && getOptionalApiBase() !== null && (
                 <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
-                  Get a plain-English verdict, brand-impersonation check, and exact next step for{' '}
-                  <span className="font-mono font-semibold">{assessment?.rootDomain ?? 'this site'}</span>.
+                  {previewEmpty ? (
+                    'Enter or scan a URL first to get a plain-English verdict, brand check, and next step.'
+                  ) : (
+                    <>
+                      Get a plain-English verdict, brand-impersonation check, and exact next step for{' '}
+                      <span className="font-mono font-semibold">{assessment?.rootDomain ?? 'this site'}</span>.
+                    </>
+                  )}
                 </p>
               )}
 
@@ -847,9 +993,9 @@ export function PopupApp({
                   <button
                     key={q}
                     type="button"
-                    disabled={chatStreaming}
+                    disabled={chatStreaming || !assessment || previewEmpty}
                     onClick={() => handleAskAdvisor(q)}
-                    className="border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 hover:border-indigo-500 hover:text-indigo-700 dark:hover:text-indigo-300 px-2 py-1 text-[10px] font-medium cursor-pointer transition-colors"
+                    className="border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 hover:border-indigo-500 hover:text-indigo-700 dark:hover:text-indigo-300 disabled:opacity-40 disabled:cursor-not-allowed px-2 py-1 text-[10px] font-medium cursor-pointer transition-colors"
                   >
                     {q}
                   </button>
@@ -919,13 +1065,27 @@ export function PopupApp({
             )}
             {events.length === 0 ? (
               <div className="px-4 py-8 text-center space-y-2">
-                <span className="inline-block border border-emerald-300 bg-emerald-100 text-emerald-900 dark:bg-emerald-500/20 dark:text-emerald-200 px-2 py-0.5 font-mono text-[10px] font-bold uppercase">
-                  All Clear
-                </span>
-                <p className="text-xs font-bold">No runtime threats caught on this tab.</p>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
-                  Risky downloads, push spam, clickjacks, and clipboard hijacks appear here live.
-                </p>
+                {previewEmpty ? (
+                  <>
+                    <span className="inline-block border border-slate-300 dark:border-slate-600 bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200 px-2 py-0.5 font-mono text-[10px] font-bold uppercase">
+                      Empty
+                    </span>
+                    <p className="text-xs font-bold">No alerts recorded yet.</p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                      Scan a URL, trigger a trap, or import starter defaults to inspect alerts here.
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <span className="inline-block border border-emerald-300 bg-emerald-100 text-emerald-900 dark:bg-emerald-500/20 dark:text-emerald-200 px-2 py-0.5 font-mono text-[10px] font-bold uppercase">
+                      All Clear
+                    </span>
+                    <p className="text-xs font-bold">No runtime threats caught on this tab.</p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                      Risky downloads, push spam, clickjacks, and clipboard hijacks appear here live.
+                    </p>
+                  </>
+                )}
               </div>
             ) : (
               <div className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -962,6 +1122,36 @@ export function PopupApp({
                 })}
               </div>
             )}
+          </div>
+        ) : previewEmpty ? (
+          <div className="px-5 py-10 text-center space-y-3">
+            <span className="inline-block border border-indigo-300 dark:border-indigo-500/40 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 px-2 py-0.5 font-mono text-[10px] font-bold uppercase">
+              Ready
+            </span>
+            <div className="space-y-1">
+              <p className="text-sm font-extrabold text-slate-950 dark:text-white">
+                Everything starts empty
+              </p>
+              <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                Add your own rules, domains, and detectors — or load the optional starter defaults whenever you want.
+              </p>
+            </div>
+            <div className="flex flex-col gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => (onOpenFullRules ? onOpenFullRules() : setActiveTab('rules'))}
+                className="w-full border border-slate-950 dark:border-slate-600 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 py-2 font-mono text-[10px] font-bold uppercase text-slate-950 dark:text-white cursor-pointer transition-colors"
+              >
+                Add Your Own
+              </button>
+              <button
+                type="button"
+                onClick={handleImportDefaultsClick}
+                className="w-full bg-indigo-600 hover:bg-indigo-500 py-2 font-mono text-[10px] font-bold uppercase text-white cursor-pointer transition-colors"
+              >
+                Import Defaults
+              </button>
+            </div>
           </div>
         ) : isInternalPage || !assessment ? (
           <div className="px-4 py-12 text-center space-y-2">
@@ -1118,7 +1308,7 @@ export function PopupApp({
         <button
           type="button"
           onClick={handleRunAiBrief}
-          disabled={!assessment || aiBriefLoading}
+          disabled={!assessment || previewEmpty || aiBriefLoading}
           className="lg-btn-shine inline-flex items-center justify-center gap-1 bg-indigo-600 py-2.5 px-1.5 font-mono text-[10px] font-bold uppercase text-white hover:bg-indigo-500 active:scale-[0.97] disabled:opacity-50 transition-all cursor-pointer whitespace-nowrap"
         >
           {aiBriefLoading ? (
@@ -1132,7 +1322,7 @@ export function PopupApp({
         <button
           type="button"
           onClick={handleDeepScan}
-          disabled={!assessment || deepScanning}
+          disabled={!assessment || previewEmpty || deepScanning}
           title={`Deep Scan (${formatShortcutKeys(LINKGUARD_SHORTCUTS[1])})`}
           className="lg-btn-shine border-l border-slate-950 dark:border-slate-700 inline-flex items-center justify-center gap-1 bg-slate-950 dark:bg-sky-500 py-2.5 px-1.5 font-mono text-[10px] font-bold uppercase text-white dark:text-slate-950 hover:bg-sky-600 dark:hover:bg-sky-400 active:scale-[0.97] disabled:opacity-50 transition-all cursor-pointer whitespace-nowrap"
         >
@@ -1142,17 +1332,30 @@ export function PopupApp({
 
         <button
           type="button"
-          onClick={handleTrust}
-          disabled={!assessment}
-          className="border-l border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B1120] py-2.5 px-1.5 font-mono text-[10px] font-bold uppercase text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500 hover:text-slate-950 active:scale-[0.97] disabled:opacity-50 transition-all cursor-pointer whitespace-nowrap"
+          onClick={handleToggleWhitelist}
+          disabled={!assessment || previewEmpty}
+          title={
+            isExactWhitelisted
+              ? `Remove ${currentRootDomain} from Allow List`
+              : isPatternWhitelisted
+              ? `${currentRootDomain} is matched by a wildcard Allow List rule`
+              : currentRootDomain
+              ? `Whitelist ${currentRootDomain}`
+              : undefined
+          }
+          className={`border-l border-slate-200 dark:border-slate-700 py-2.5 px-1.5 font-mono text-[10px] font-bold uppercase active:scale-[0.97] disabled:opacity-50 transition-all cursor-pointer whitespace-nowrap ${
+            isWhitelisted
+              ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+              : 'bg-white dark:bg-[#0B1120] text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500 hover:text-slate-950'
+          }`}
         >
-          Trust
+          {isWhitelisted ? 'Trusted' : 'Trust'}
         </button>
 
         <button
           type="button"
           onClick={handleBlock}
-          disabled={!assessment}
+          disabled={!assessment || previewEmpty}
           className="border-l border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B1120] py-2.5 px-1.5 font-mono text-[10px] font-bold uppercase text-rose-600 dark:text-rose-300 hover:bg-rose-500 hover:text-white active:scale-[0.97] disabled:opacity-50 transition-all cursor-pointer whitespace-nowrap"
         >
           Block

@@ -130,10 +130,8 @@ async function readMap(): Promise<HistoryMap> {
     }
   }
 
-  if (!raw || Object.keys(raw).length === 0) {
-    const seeded = seedBaselineHistory();
-    await writeMap(seeded);
-    return seeded;
+  if (!raw || typeof raw !== 'object') {
+    return {};
   }
   return raw;
 }
@@ -235,6 +233,16 @@ export async function getRiskHeatmapData(): Promise<HeatmapBucket[]> {
 }
 
 export async function resetRiskHeatmapData(): Promise<HeatmapBucket[]> {
+  const empty: HistoryMap = {};
+  await writeMap(empty);
+  return mapToBuckets(empty);
+}
+
+export async function clearRiskHeatmapData(): Promise<HeatmapBucket[]> {
+  return resetRiskHeatmapData();
+}
+
+export async function importDefaultHeatmapData(): Promise<HeatmapBucket[]> {
   const fresh = seedBaselineHistory();
   await writeMap(fresh);
   return mapToBuckets(fresh);

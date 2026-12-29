@@ -141,6 +141,12 @@ export interface CachedDomainEntry {
   expiresAt: number;
 }
 
+export interface CustomBrandRule {
+  name: string;
+  keywords: string[];
+  officialDomains: string[];
+}
+
 export interface LinkGuardSettings {
   enabled: boolean;
   sensitivity: Sensitivity;
@@ -152,6 +158,13 @@ export interface LinkGuardSettings {
   blockList: string[];
   virusTotalApiKey: string;
   theme: 'light' | 'dark' | 'system';
+  cautionThreshold?: number;
+  highRiskThreshold?: number;
+  customRiskyTlds?: string[];
+  customRiskyExtensions?: string[];
+  customScarewarePhrases?: string[];
+  customBrands?: CustomBrandRule[];
+  useBuiltInDetectors?: boolean;
 }
 
 export interface TabSecurityState {
@@ -173,6 +186,13 @@ export const DEFAULT_SETTINGS: LinkGuardSettings = {
   blockList: [],
   virusTotalApiKey: '',
   theme: 'system',
+  cautionThreshold: 30,
+  highRiskThreshold: 70,
+  customRiskyTlds: [],
+  customRiskyExtensions: [],
+  customScarewarePhrases: [],
+  customBrands: [],
+  useBuiltInDetectors: false,
 };
 
 export const CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours

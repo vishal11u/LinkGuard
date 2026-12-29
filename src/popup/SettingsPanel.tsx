@@ -11,6 +11,7 @@ interface SettingsPanelProps {
   onUpdate: (partial: Partial<LinkGuardSettings>) => void;
   onClearCache: () => void;
   onOpenFullRules?: () => void;
+  onOpenImportDefaults?: () => void;
 }
 
 export function SettingsPanel({
@@ -18,6 +19,7 @@ export function SettingsPanel({
   onUpdate,
   onClearCache,
   onOpenFullRules,
+  onOpenImportDefaults,
 }: SettingsPanelProps) {
   const [newAllow, setNewAllow] = useState('');
   const [newBlock, setNewBlock] = useState('');
@@ -68,6 +70,21 @@ export function SettingsPanel({
 
   return (
     <div className="divide-y divide-slate-200 dark:divide-slate-800 text-slate-950 dark:text-slate-100 bg-white dark:bg-[#0F172A]">
+      {onOpenImportDefaults && (
+        <div className="px-3.5 py-2.5 bg-indigo-50/70 dark:bg-indigo-950/30 flex items-center justify-between gap-2">
+          <span className="text-[11px] font-medium text-indigo-900 dark:text-indigo-200">
+            Add your own rules below or load starter defaults.
+          </span>
+          <button
+            type="button"
+            onClick={onOpenImportDefaults}
+            className="border border-indigo-600 bg-indigo-600 hover:bg-indigo-500 text-white px-2 py-1 font-mono text-[9px] font-bold uppercase cursor-pointer whitespace-nowrap shrink-0"
+          >
+            Import Defaults
+          </button>
+        </div>
+      )}
+
       {/* Alert Sensitivity */}
       <div className="px-3.5 py-3 space-y-2">
         <div className="flex items-center justify-between">
