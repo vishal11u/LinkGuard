@@ -5,6 +5,7 @@ import { RiskAssessment } from '../types/linkguard';
 import { AiSiteBrief } from '../types/ai';
 import { sanitizeExternalUrl } from '../engine/riskEngine';
 import { requestAiSiteBrief } from '../engine/aiClient';
+import { handleSpotlightMove } from '../utils/spotlight';
 
 interface WarningViewProps {
   assessment: RiskAssessment;
@@ -42,7 +43,10 @@ export function WarningView({
         compact ? 'p-6 sm:p-8 border border-slate-950 dark:border-slate-700' : 'min-h-screen flex items-center justify-center p-6 sm:p-10'
       } lg-grid-bg text-slate-950 dark:text-slate-50`}
     >
-      <div className="w-full max-w-xl mx-auto border border-slate-950 dark:border-slate-600 bg-white dark:bg-[#0F172A] shadow-[8px_8px_0px_#F43F5E] flex flex-col">
+      <div
+        onPointerMove={handleSpotlightMove}
+        className="lg-spotlight w-full max-w-xl mx-auto border border-slate-950 dark:border-slate-600 bg-white dark:bg-[#0F172A] shadow-[8px_8px_0px_#F43F5E] flex flex-col overflow-hidden"
+      >
         {/* Top bar */}
         <div className="flex items-center justify-between gap-4 border-b border-slate-950 dark:border-slate-700 bg-rose-500 px-5 py-3 text-white">
           <div className="flex items-center gap-2.5">
@@ -61,7 +65,7 @@ export function WarningView({
         {/* Hero Row */}
         <div className="flex items-start justify-between gap-4 p-6 bg-gradient-to-br from-rose-50 via-white to-amber-50/40 dark:from-rose-950/50 dark:via-[#0F172A] dark:to-slate-900 border-b border-slate-200 dark:border-slate-800">
           <div className="flex items-start gap-4 min-w-0">
-            <PixelShieldAlert size={52} className="shrink-0 mt-0.5" />
+            <PixelShieldAlert size={52} className="lg-pop shrink-0 mt-0.5" />
             <div className="space-y-1.5 min-w-0">
               <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight leading-tight">
                 We paused this page for you
@@ -110,7 +114,7 @@ export function WarningView({
                 type="button"
                 onClick={handleExplain}
                 disabled={aiLoading}
-                className="inline-flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-500 text-white px-2.5 py-1 font-mono text-[10px] font-bold uppercase cursor-pointer disabled:opacity-50"
+                className="lg-pressable lg-btn-shine inline-flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-500 text-white px-2.5 py-1 font-mono text-[10px] font-bold uppercase cursor-pointer disabled:opacity-50"
               >
                 {aiLoading && <Loader2 className="w-3 h-3 animate-spin" />}
                 {aiBrief ? 'Refresh' : 'Ask AI Why'}
@@ -131,10 +135,10 @@ export function WarningView({
 
         {/* Flagged Signals Table */}
         <div className="divide-y divide-slate-200 dark:divide-slate-800 border-b border-slate-200 dark:border-slate-800">
-          {assessment.signals.slice(0, 5).map((sig) => (
+          {assessment.signals.slice(0, 5).map((sig, idx) => (
             <div
               key={sig.id}
-              className="grid grid-cols-[44px_1fr_auto] gap-3 px-6 py-3 items-start"
+              className={`lg-enter lg-stagger-${Math.min(idx + 1, 6)} grid grid-cols-[44px_1fr_auto] gap-3 px-6 py-3 items-start hover:bg-rose-50/40 dark:hover:bg-slate-800/35 transition-colors`}
             >
               <span className="font-mono text-[11px] font-bold text-slate-500 pt-0.5 tabular-nums">
                 L{sig.layer}
@@ -163,20 +167,20 @@ export function WarningView({
           <button
             type="button"
             onClick={onGoBack}
-            className="bg-slate-950 dark:bg-sky-500 py-3.5 px-5 font-mono text-xs font-bold uppercase tracking-wider text-white dark:text-slate-950 hover:bg-sky-600 transition-colors cursor-pointer"
+            className="lg-btn-shine bg-slate-950 dark:bg-sky-500 py-3.5 px-5 font-mono text-xs font-bold uppercase tracking-wider text-white dark:text-slate-950 hover:bg-sky-600 active:scale-[0.985] transition-all cursor-pointer"
           >
             Go Back Safely
           </button>
           <button
             type="button"
             onClick={onTrustAnyway}
-            className="border-t sm:border-t-0 sm:border-l border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F172A] py-3.5 px-5 font-mono text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-slate-200 hover:bg-emerald-500 hover:text-slate-950 transition-colors cursor-pointer"
+            className="border-t sm:border-t-0 sm:border-l border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F172A] py-3.5 px-5 font-mono text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-slate-200 hover:bg-emerald-500 hover:text-slate-950 active:scale-[0.985] transition-all cursor-pointer"
           >
             Trust This Site
           </button>
         </div>
 
-        <PixelAccentStrip height={8} />
+        <PixelAccentStrip height={8} animated />
       </div>
     </div>
   );

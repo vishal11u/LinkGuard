@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom';
 import { ArrowRight, Database, EyeOff, Lock, Server, Shield, Trash2 } from 'lucide-react';
 import { PixelAccentStrip } from './PixelAssets';
+import { handleSpotlightMove } from '../utils/spotlight';
 
 const SECTIONS = [
   {
@@ -62,7 +63,10 @@ export function PrivacyPolicyView() {
   return (
     <div className="space-y-6">
       {/* Header Band */}
-      <section className="border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] shadow-[6px_6px_0px_#10B981] overflow-hidden">
+      <section
+        onPointerMove={handleSpotlightMove}
+        className="lg-spotlight border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] shadow-[6px_6px_0px_#10B981] overflow-hidden"
+      >
         <div className="p-6 sm:p-8 flex flex-col md:flex-row md:items-end justify-between gap-5 bg-gradient-to-r from-emerald-50/60 via-white to-sky-50/50 dark:from-[#0F172A] dark:via-slate-900 dark:to-emerald-950/30">
           <div className="space-y-2 max-w-2xl">
             <div className="font-mono text-[11px] font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400">
@@ -77,13 +81,13 @@ export function PrivacyPolicyView() {
           </div>
           <Link
             to="/terms-and-conditions"
-            className="inline-flex items-center gap-1.5 border border-slate-950 dark:border-slate-500 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 px-4 py-2.5 font-mono text-xs font-bold uppercase transition-colors shrink-0"
+            className="lg-pressable inline-flex items-center gap-1.5 border border-slate-950 dark:border-slate-500 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 px-4 py-2.5 font-mono text-xs font-bold uppercase shrink-0"
           >
             View Terms
             <ArrowRight className="w-3.5 h-3.5" />
           </Link>
         </div>
-        <PixelAccentStrip height={8} />
+        <PixelAccentStrip height={8} animated />
       </section>
 
       {/* Policy Summary Strip */}
@@ -92,10 +96,10 @@ export function PrivacyPolicyView() {
           { label: 'On-Device Checks', detail: 'URL, DOM & download scans stay in your browser.' },
           { label: 'Zero Ad Tracking', detail: 'No data brokers, ad pixels, or history resale.' },
           { label: 'Owner-Only Cloud', detail: 'Synced records are locked to your verified login.' },
-        ].map((item) => (
+        ].map((item, idx) => (
           <div
             key={item.label}
-            className="border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] p-4 space-y-1"
+            className={`lg-pressable lg-enter lg-stagger-${idx + 1} border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] p-4 space-y-1 hover:shadow-[4px_4px_0px_#10B981]`}
           >
             <div className="font-mono text-[11px] font-bold uppercase text-emerald-700 dark:text-emerald-400">
               {item.label}
@@ -105,12 +109,35 @@ export function PrivacyPolicyView() {
         ))}
       </section>
 
+      {/* Quick Jump Anchor Strip */}
+      <nav
+        aria-label="Privacy policy sections"
+        className="flex flex-wrap items-center gap-2 border border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-[#0F172A]/80 px-4 py-2.5"
+      >
+        <span className="font-mono text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400 mr-1">
+          Jump to:
+        </span>
+        {SECTIONS.map((sec) => (
+          <a
+            key={sec.id}
+            href={`#${sec.id}`}
+            className="lg-pressable border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:border-emerald-500 hover:text-emerald-700 dark:hover:text-emerald-400 px-2.5 py-1 font-mono text-[10px] font-bold uppercase text-slate-700 dark:text-slate-300"
+          >
+            {sec.title.replace(/^\d+\.\s*/, '')}
+          </a>
+        ))}
+      </nav>
+
       {/* Detailed Sections */}
       <section className="border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] divide-y divide-slate-200 dark:divide-slate-800">
-        {SECTIONS.map((sec) => {
+        {SECTIONS.map((sec, idx) => {
           const Icon = sec.icon;
           return (
-            <div key={sec.id} className="p-6 space-y-3">
+            <div
+              key={sec.id}
+              id={sec.id}
+              className={`lg-enter lg-stagger-${idx + 1} scroll-mt-24 p-6 space-y-3 hover:bg-emerald-50/40 dark:hover:bg-slate-800/35 transition-colors`}
+            >
               <div className="flex items-center gap-2.5">
                 <Icon className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                 <h2 className="text-base sm:text-lg font-extrabold text-slate-950 dark:text-white">

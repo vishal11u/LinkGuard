@@ -224,9 +224,16 @@ export function PixelShieldAlert({ size = 48, className = '' }: { size?: number;
 
 const FRESH_2027_COLORS = ['#0EA5E9', '#10B981', '#6366F1', '#F43F5E', '#BEF264', '#0F172A'];
 
-export function PixelAccentStrip({ height = 8 }: { height?: number }) {
+export function PixelAccentStrip({
+  height = 8,
+  animated = false,
+}: {
+  height?: number;
+  animated?: boolean;
+}) {
   const rowA = [0, 1, 2, 3, 4, 5, 0, 2, 1, 4, 3, 5];
   const rowB = [5, 4, 0, 2, 3, 1, 4, 5, 2, 0, 1, 3];
+  const cols = animated ? 192 : 96;
 
   return (
     <div
@@ -234,33 +241,35 @@ export function PixelAccentStrip({ height = 8 }: { height?: number }) {
       style={{ height }}
       aria-hidden="true"
     >
-      <svg
-        width="100%"
-        height={height}
-        preserveAspectRatio="none"
-        shapeRendering="crispEdges"
-        viewBox="0 0 96 2"
-        className="block"
-      >
-        {Array.from({ length: 96 }).map((_, i) => (
-          <g key={i}>
-            <rect
-              x={i}
-              y={0}
-              width={1}
-              height={1}
-              fill={FRESH_2027_COLORS[rowA[i % rowA.length]]}
-            />
-            <rect
-              x={i}
-              y={1}
-              width={1}
-              height={1}
-              fill={FRESH_2027_COLORS[rowB[i % rowB.length]]}
-            />
-          </g>
-        ))}
-      </svg>
+      <div className={animated ? 'lg-strip-animated h-full' : 'w-full h-full'}>
+        <svg
+          width="100%"
+          height={height}
+          preserveAspectRatio="none"
+          shapeRendering="crispEdges"
+          viewBox={`0 0 ${cols} 2`}
+          className="block"
+        >
+          {Array.from({ length: cols }).map((_, i) => (
+            <g key={i}>
+              <rect
+                x={i}
+                y={0}
+                width={1}
+                height={1}
+                fill={FRESH_2027_COLORS[rowA[i % rowA.length]]}
+              />
+              <rect
+                x={i}
+                y={1}
+                width={1}
+                height={1}
+                fill={FRESH_2027_COLORS[rowB[i % rowB.length]]}
+              />
+            </g>
+          ))}
+        </svg>
+      </div>
     </div>
   );
 }

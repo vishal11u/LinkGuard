@@ -16,6 +16,7 @@ import {
 } from '../firebase/userStore';
 import { useAuth } from '../context/AuthContext';
 import { PixelAccentStrip } from './PixelAssets';
+import { handleSpotlightMove } from '../utils/spotlight';
 
 interface HistoryLogsViewProps {
   scans: ScanHistoryRecord[];
@@ -100,6 +101,18 @@ export function HistoryLogsView({
     });
   }, [logs, filters.logSeverity, searchQuery]);
 
+  const scanStats = useMemo(() => {
+    let high = 0;
+    let caution = 0;
+    let safe = 0;
+    for (const s of scans) {
+      if (s.level === 'high') high += 1;
+      else if (s.level === 'caution') caution += 1;
+      else safe += 1;
+    }
+    return { total: scans.length, high, caution, safe };
+  }, [scans]);
+
   const exportCsv = () => {
     const escape = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`;
     if (subTab === 'history') {
@@ -148,13 +161,16 @@ export function HistoryLogsView({
 
   if (!user) {
     return (
-      <div className="border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] shadow-[5px_5px_0px_#6366F1] overflow-hidden">
+      <div
+        onPointerMove={handleSpotlightMove}
+        className="lg-spotlight border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] shadow-[5px_5px_0px_#6366F1] overflow-hidden"
+      >
         <div className="p-8 sm:p-10 text-center space-y-4 max-w-xl mx-auto">
-          <div className="w-11 h-11 mx-auto border border-indigo-300 dark:border-indigo-500/50 bg-indigo-50 dark:bg-indigo-950/40 flex items-center justify-center">
+          <div className="lg-pop w-11 h-11 mx-auto border border-indigo-300 dark:border-indigo-500/50 bg-indigo-50 dark:bg-indigo-950/40 flex items-center justify-center">
             <Cloud className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
           </div>
           <div className="space-y-1.5">
-            <div className="font-mono text-[10px] font-bold uppercase text-indigo-600 dark:text-indigo-400">
+            <div className="font-mono text-[10px] font-bold uppercase text-indigo-600 dark:text-indigo-400 tabular-nums">
               {remainingFreeUses}/{freeLimit} free guest checks left
             </div>
             <h2 className="text-2xl font-extrabold tracking-tight text-slate-950 dark:text-white">
@@ -167,25 +183,28 @@ export function HistoryLogsView({
           <button
             type="button"
             onClick={() => openLoginModal('Sign in to unlock unlimited scans and access your saved history, logs, and filters.')}
-            className="inline-flex items-center gap-2 bg-slate-950 dark:bg-sky-500 hover:bg-indigo-600 dark:hover:bg-sky-400 text-white dark:text-slate-950 font-mono text-xs font-bold uppercase px-5 py-3 transition-colors cursor-pointer"
+            className="lg-pressable lg-btn-shine inline-flex items-center gap-2 bg-slate-950 dark:bg-sky-500 hover:bg-indigo-600 dark:hover:bg-sky-400 text-white dark:text-slate-950 font-mono text-xs font-bold uppercase px-5 py-3 cursor-pointer"
           >
             Sign in with Google
           </button>
         </div>
-        <PixelAccentStrip height={8} />
+        <PixelAccentStrip height={8} animated />
       </div>
     );
   }
 
   return (
-    <div className="border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] shadow-[5px_5px_0px_#0EA5E9] overflow-hidden">
+    <div
+      onPointerMove={handleSpotlightMove}
+      className="lg-spotlight border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] shadow-[5px_5px_0px_#0EA5E9] overflow-hidden"
+    >
       {/* Header & Controls */}
       <div className="border-b border-slate-200 dark:border-slate-800 px-5 py-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={() => setSubTab('history')}
-            className={`inline-flex items-center gap-1.5 border px-3 py-1.5 font-mono text-xs font-bold uppercase cursor-pointer transition-colors ${
+            className={`lg-pressable inline-flex items-center gap-1.5 border px-3 py-1.5 font-mono text-xs font-bold uppercase cursor-pointer ${
               subTab === 'history'
                 ? 'border-slate-950 bg-slate-950 text-white dark:border-sky-400 dark:bg-sky-500 dark:text-slate-950'
                 : 'border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -197,7 +216,7 @@ export function HistoryLogsView({
           <button
             type="button"
             onClick={() => setSubTab('logs')}
-            className={`inline-flex items-center gap-1.5 border px-3 py-1.5 font-mono text-xs font-bold uppercase cursor-pointer transition-colors ${
+            className={`lg-pressable inline-flex items-center gap-1.5 border px-3 py-1.5 font-mono text-xs font-bold uppercase cursor-pointer ${
               subTab === 'logs'
                 ? 'border-slate-950 bg-slate-950 text-white dark:border-sky-400 dark:bg-sky-500 dark:text-slate-950'
                 : 'border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -212,7 +231,7 @@ export function HistoryLogsView({
           <button
             type="button"
             onClick={exportCsv}
-            className="inline-flex items-center gap-1.5 border border-slate-300 dark:border-slate-700 px-3 py-1.5 font-mono text-[11px] font-bold uppercase text-slate-700 dark:text-slate-200 hover:border-sky-500 cursor-pointer"
+            className="lg-pressable inline-flex items-center gap-1.5 border border-slate-300 dark:border-slate-700 px-3 py-1.5 font-mono text-[11px] font-bold uppercase text-slate-700 dark:text-slate-200 hover:border-sky-500 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             Export CSV
@@ -220,13 +239,37 @@ export function HistoryLogsView({
           <button
             type="button"
             onClick={subTab === 'history' ? onClearScans : onClearLogs}
-            className="inline-flex items-center gap-1.5 border border-rose-300 dark:border-rose-500/40 px-3 py-1.5 font-mono text-[11px] font-bold uppercase text-rose-700 dark:text-rose-300 hover:bg-rose-500 hover:text-white cursor-pointer transition-colors"
+            className="lg-pressable inline-flex items-center gap-1.5 border border-rose-300 dark:border-rose-500/40 px-3 py-1.5 font-mono text-[11px] font-bold uppercase text-rose-700 dark:text-rose-300 hover:bg-rose-500 hover:text-white cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" />
             Clear {subTab === 'history' ? 'History' : 'Logs'}
           </button>
         </div>
       </div>
+
+      {/* Compact Summary KPI Row */}
+      {scans.length > 0 && (
+        <div className="border-b border-slate-200 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-4 divide-y sm:divide-y-0 divide-x divide-slate-200 dark:divide-slate-800">
+          {[
+            { label: 'Total Scans', value: scanStats.total, tone: 'text-slate-950 dark:text-white' },
+            { label: 'High Risk', value: scanStats.high, tone: 'text-rose-600 dark:text-rose-400' },
+            { label: 'Caution', value: scanStats.caution, tone: 'text-amber-600 dark:text-amber-400' },
+            { label: 'Safe', value: scanStats.safe, tone: 'text-emerald-600 dark:text-emerald-400' },
+          ].map((stat, idx) => (
+            <div
+              key={stat.label}
+              className={`lg-enter lg-stagger-${idx + 1} px-5 py-3 bg-white dark:bg-[#0F172A] flex items-baseline justify-between gap-2`}
+            >
+              <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                {stat.label}
+              </span>
+              <span className={`font-mono text-xl font-extrabold tabular-nums ${stat.tone}`}>
+                {stat.value}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* Search + Synced Filter Bar */}
       <div className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 px-5 py-3 flex flex-col lg:flex-row lg:items-center gap-3">
@@ -307,7 +350,7 @@ export function HistoryLogsView({
       </div>
 
       {/* Body */}
-      <div className="min-h-[260px] max-h-[520px] overflow-y-auto lg-scroll">
+      <div key={loading ? 'loading' : subTab} className="lg-enter min-h-[260px] max-h-[520px] overflow-y-auto lg-scroll">
         {loading ? (
           <div className="flex items-center justify-center gap-2 py-16 text-slate-500">
             <Loader2 className="w-4 h-4 animate-spin text-sky-500" />
@@ -325,10 +368,10 @@ export function HistoryLogsView({
             </div>
           ) : (
             <div className="divide-y divide-slate-200 dark:divide-slate-800">
-              {filteredScans.map((scan) => (
+              {filteredScans.map((scan, idx) => (
                 <div
                   key={scan.id}
-                  className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-sky-50/50 dark:hover:bg-slate-800/40 transition-colors"
+                  className={`${idx < 6 ? `lg-enter lg-stagger-${idx + 1}` : ''} px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-sky-50/60 dark:hover:bg-slate-800/50 transition-all duration-150`}
                 >
                   <div className="min-w-0 space-y-1">
                     <div className="flex items-center gap-2 flex-wrap">
@@ -359,7 +402,7 @@ export function HistoryLogsView({
                       <button
                         type="button"
                         onClick={() => onReinspectUrl(scan.url)}
-                        className="border border-slate-300 dark:border-slate-700 px-2.5 py-1 font-mono text-[10px] font-bold uppercase hover:border-sky-500 hover:text-sky-700 dark:hover:text-sky-300 cursor-pointer"
+                        className="lg-pressable border border-slate-300 dark:border-slate-700 px-2.5 py-1 font-mono text-[10px] font-bold uppercase hover:border-sky-500 hover:text-sky-700 dark:hover:text-sky-300 cursor-pointer"
                       >
                         Re-scan
                       </button>
@@ -368,7 +411,7 @@ export function HistoryLogsView({
                       type="button"
                       onClick={() => onDeleteScan(scan.id)}
                       aria-label="Delete scan record"
-                      className="p-1.5 text-slate-400 hover:text-rose-600 cursor-pointer"
+                      className="lg-pressable p-1.5 text-slate-400 hover:text-rose-600 cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -388,10 +431,10 @@ export function HistoryLogsView({
           </div>
         ) : (
           <div className="divide-y divide-slate-200 dark:divide-slate-800">
-            {filteredLogs.map((log) => (
+            {filteredLogs.map((log, idx) => (
               <div
                 key={log.id}
-                className="px-5 py-3 flex items-start justify-between gap-3 hover:bg-sky-50/50 dark:hover:bg-slate-800/40 transition-colors"
+                className={`${idx < 6 ? `lg-enter lg-stagger-${idx + 1}` : ''} px-5 py-3 flex items-start justify-between gap-3 hover:bg-sky-50/60 dark:hover:bg-slate-800/50 transition-all duration-150`}
               >
                 <div className="min-w-0 space-y-1">
                   <div className="flex items-center gap-2 flex-wrap">
@@ -428,7 +471,7 @@ export function HistoryLogsView({
                   type="button"
                   onClick={() => onDeleteLog(log.id)}
                   aria-label="Delete log entry"
-                  className="p-1.5 text-slate-400 hover:text-rose-600 cursor-pointer shrink-0"
+                  className="lg-pressable p-1.5 text-slate-400 hover:text-rose-600 cursor-pointer shrink-0"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
@@ -438,7 +481,7 @@ export function HistoryLogsView({
         )}
       </div>
 
-      <PixelAccentStrip height={8} />
+      <PixelAccentStrip height={8} animated={loading} />
     </div>
   );
 }

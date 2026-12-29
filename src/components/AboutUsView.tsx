@@ -10,6 +10,7 @@ import {
   Users,
 } from 'lucide-react';
 import { PixelAccentStrip } from './PixelAssets';
+import { handleSpotlightMove } from '../utils/spotlight';
 
 const PILLARS = [
   {
@@ -68,7 +69,10 @@ export function AboutUsView() {
   return (
     <div className="space-y-6">
       {/* Header Band */}
-      <section className="border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] shadow-[6px_6px_0px_#0F172A] dark:shadow-[6px_6px_0px_#6366F1] overflow-hidden">
+      <section
+        onPointerMove={handleSpotlightMove}
+        className="lg-spotlight border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] shadow-[6px_6px_0px_#0F172A] dark:shadow-[6px_6px_0px_#6366F1] overflow-hidden"
+      >
         <div className="p-6 sm:p-8 flex flex-col md:flex-row md:items-end justify-between gap-6 bg-gradient-to-r from-white via-sky-50/50 to-indigo-50/60 dark:from-[#0F172A] dark:via-slate-900 dark:to-indigo-950/40">
           <div className="space-y-2.5 max-w-2xl">
             <div className="font-mono text-[11px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
@@ -84,7 +88,7 @@ export function AboutUsView() {
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <Link
               to="/"
-              className="inline-flex items-center gap-1.5 bg-slate-950 dark:bg-sky-500 hover:bg-indigo-600 text-white dark:text-slate-950 px-4 py-2.5 font-mono text-xs font-bold uppercase transition-colors"
+              className="lg-pressable lg-btn-shine inline-flex items-center gap-1.5 bg-slate-950 dark:bg-sky-500 hover:bg-indigo-600 text-white dark:text-slate-950 px-4 py-2.5 font-mono text-xs font-bold uppercase"
             >
               Try Live Popup
               <ArrowRight className="w-3.5 h-3.5" />
@@ -93,13 +97,13 @@ export function AboutUsView() {
               href="https://github.com/vishal11u/LinkGuard"
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 border border-slate-950 dark:border-slate-500 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-950 dark:text-white px-4 py-2.5 font-mono text-xs font-bold uppercase transition-colors"
+              className="lg-pressable inline-flex items-center gap-1.5 border border-slate-950 dark:border-slate-500 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-950 dark:text-white px-4 py-2.5 font-mono text-xs font-bold uppercase"
             >
               Open Source Repo
             </a>
           </div>
         </div>
-        <PixelAccentStrip height={8} />
+        <PixelAccentStrip height={8} animated />
       </section>
 
       {/* Mission Statement */}
@@ -125,8 +129,11 @@ export function AboutUsView() {
             { value: '0–100', label: 'Transparent risk scoring', tone: 'text-indigo-600 dark:text-indigo-400' },
             { value: '5 Free', label: 'Guest checks, no sign-in', tone: 'text-emerald-600 dark:text-emerald-400' },
             { value: 'MV3', label: 'Modern browser standard', tone: 'text-rose-600 dark:text-rose-400' },
-          ].map((stat) => (
-            <div key={stat.label} className="border border-slate-200 dark:border-slate-800 p-3.5 bg-slate-50/70 dark:bg-slate-900/60">
+          ].map((stat, idx) => (
+            <div
+              key={stat.label}
+              className={`lg-pressable lg-enter lg-stagger-${idx + 1} border border-slate-200 dark:border-slate-800 p-3.5 bg-slate-50/70 dark:bg-slate-900/60 hover:border-indigo-400 dark:hover:border-sky-400`}
+            >
               <div className={`font-mono text-2xl font-extrabold tabular-nums ${stat.tone}`}>
                 {stat.value}
               </div>
@@ -140,12 +147,12 @@ export function AboutUsView() {
 
       {/* Core Principles */}
       <section className="grid grid-cols-1 md:grid-cols-3 gap-5">
-        {PILLARS.map((pillar) => {
+        {PILLARS.map((pillar, idx) => {
           const Icon = pillar.icon;
           return (
             <div
               key={pillar.code}
-              className={`border border-slate-950 dark:border-slate-700 border-t-4 ${pillar.accent} bg-white dark:bg-[#0F172A] p-5 space-y-2.5`}
+              className={`lg-pressable lg-enter lg-stagger-${idx + 1} border border-slate-950 dark:border-slate-700 border-t-4 ${pillar.accent} bg-white dark:bg-[#0F172A] p-5 space-y-2.5 hover:shadow-[4px_4px_0px_#0F172A] dark:hover:shadow-[4px_4px_0px_#38BDF8]`}
             >
               <div className="flex items-center justify-between">
                 <Icon className={`w-5 h-5 ${pillar.iconColor}`} />
@@ -173,12 +180,12 @@ export function AboutUsView() {
           </h2>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          {AUDIENCE.map((item) => {
+          {AUDIENCE.map((item, idx) => {
             const Icon = item.icon;
             return (
               <div
                 key={item.title}
-                className="border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50 p-4 flex items-start gap-3"
+                className={`lg-pressable lg-enter lg-stagger-${idx + 1} border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50 hover:border-indigo-400 dark:hover:border-sky-400 p-4 flex items-start gap-3`}
               >
                 <div className="border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 p-2 shrink-0">
                   <Icon className="w-4 h-4 text-indigo-600 dark:text-sky-400" />
@@ -205,13 +212,13 @@ export function AboutUsView() {
         <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] font-bold uppercase">
           <Link
             to="/privacy-policy"
-            className="border border-slate-300 dark:border-slate-700 px-3 py-1.5 hover:border-indigo-600 hover:text-indigo-600 dark:hover:text-sky-400 transition-colors"
+            className="lg-pressable border border-slate-300 dark:border-slate-700 px-3 py-1.5 hover:border-indigo-600 hover:text-indigo-600 dark:hover:text-sky-400"
           >
             Privacy Policy
           </Link>
           <Link
             to="/terms-and-conditions"
-            className="border border-slate-300 dark:border-slate-700 px-3 py-1.5 hover:border-indigo-600 hover:text-indigo-600 dark:hover:text-sky-400 transition-colors"
+            className="lg-pressable border border-slate-300 dark:border-slate-700 px-3 py-1.5 hover:border-indigo-600 hover:text-indigo-600 dark:hover:text-sky-400"
           >
             Terms &amp; Conditions
           </Link>

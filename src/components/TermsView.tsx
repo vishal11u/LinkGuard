@@ -9,6 +9,7 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { PixelAccentStrip } from './PixelAssets';
+import { handleSpotlightMove } from '../utils/spotlight';
 
 const CLAUSES = [
   {
@@ -47,7 +48,10 @@ export function TermsView() {
   return (
     <div className="space-y-6">
       {/* Header Band */}
-      <section className="border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] shadow-[6px_6px_0px_#6366F1] overflow-hidden">
+      <section
+        onPointerMove={handleSpotlightMove}
+        className="lg-spotlight border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] shadow-[6px_6px_0px_#6366F1] overflow-hidden"
+      >
         <div className="p-6 sm:p-8 flex flex-col md:flex-row md:items-end justify-between gap-5 bg-gradient-to-r from-indigo-50/60 via-white to-sky-50/50 dark:from-[#0F172A] dark:via-slate-900 dark:to-indigo-950/35">
           <div className="space-y-2 max-w-2xl">
             <div className="font-mono text-[11px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
@@ -62,21 +66,24 @@ export function TermsView() {
           </div>
           <Link
             to="/privacy-policy"
-            className="inline-flex items-center gap-1.5 border border-slate-950 dark:border-slate-500 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 px-4 py-2.5 font-mono text-xs font-bold uppercase transition-colors shrink-0"
+            className="lg-pressable inline-flex items-center gap-1.5 border border-slate-950 dark:border-slate-500 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 px-4 py-2.5 font-mono text-xs font-bold uppercase shrink-0"
           >
             Privacy Policy
             <ArrowRight className="w-3.5 h-3.5" />
           </Link>
         </div>
-        <PixelAccentStrip height={8} />
+        <PixelAccentStrip height={8} animated />
       </section>
 
       {/* Clauses Grid */}
       <section className="border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] divide-y divide-slate-200 dark:divide-slate-800">
-        {CLAUSES.map((clause) => {
+        {CLAUSES.map((clause, idx) => {
           const Icon = clause.icon;
           return (
-            <div key={clause.title} className="p-6 space-y-2.5">
+            <div
+              key={clause.title}
+              className={`lg-enter lg-stagger-${idx + 1} p-6 space-y-2.5 hover:bg-indigo-50/40 dark:hover:bg-slate-800/35 transition-colors`}
+            >
               <div className="flex items-center gap-2.5">
                 <Icon className="w-4 h-4 text-indigo-600 dark:text-sky-400 shrink-0" />
                 <h2 className="text-base sm:text-lg font-extrabold text-slate-950 dark:text-white">

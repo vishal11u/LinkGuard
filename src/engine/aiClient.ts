@@ -21,6 +21,16 @@ export function getOptionalApiBase(): string | null {
   return '';
 }
 
+export function getApiCredentialsMode(base: string): RequestCredentials {
+  if (!base) return 'same-origin';
+  if (typeof window === 'undefined') return 'same-origin';
+  try {
+    return new URL(base).origin === window.location.origin ? 'same-origin' : 'include';
+  } catch {
+    return 'same-origin';
+  }
+}
+
 function getApiBase(): string {
   const base = getOptionalApiBase();
   if (base === null) {
@@ -89,7 +99,7 @@ export async function requestAiSiteBrief(assessment: RiskAssessment): Promise<Ai
   const res = await fetch(`${base}/api/ai/explain-site`, {
     method: 'POST',
     headers,
-    credentials: 'same-origin',
+    credentials: getApiCredentialsMode(base),
     body: JSON.stringify({
       url: assessment.url,
       rootDomain: assessment.rootDomain,
@@ -119,7 +129,7 @@ export async function requestAiMessageScan(message: string): Promise<AiMessageSc
   const res = await fetch(`${base}/api/ai/scan-message`, {
     method: 'POST',
     headers,
-    credentials: 'same-origin',
+    credentials: getApiCredentialsMode(base),
     body: JSON.stringify({ message }),
   });
 
@@ -142,7 +152,7 @@ export async function streamAiAdvisorAnswer(
   const res = await fetch(`${base}/api/ai/ask`, {
     method: 'POST',
     headers,
-    credentials: 'same-origin',
+    credentials: getApiCredentialsMode(base),
     body: JSON.stringify({
       question,
       context: assessment ? buildScanContextText(assessment) : '',
@@ -180,7 +190,9 @@ export async function streamAiAdvisorAnswer(
       const jsonStr = dataLine.slice(6).trim();
       if (!jsonStr) continue;
       const event = JSON.parse(jsonStr);
-      if (event.type === 'delta' && typeof event.text === 'string') {
+      if (event.type === 'quota' && typeof event.remaining === 'number') {
+        emitQuotaUpdated({ remaining: Math.max(0, event.remaining), exceeded: false });
+      } else if (event.type === 'delta' && typeof event.text === 'string') {
         onDelta(event.text);
       } else if (event.type === 'error') {
         throw new Error(event.message || 'Streaming error.');

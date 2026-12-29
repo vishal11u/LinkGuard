@@ -20,6 +20,7 @@ import {
   validateDomainPattern,
 } from '../engine/riskEngine';
 import { PixelAccentStrip } from './PixelAssets';
+import { handleSpotlightMove } from '../utils/spotlight';
 
 const MAX_RULES_PER_LIST = 50;
 
@@ -330,28 +331,40 @@ export function DomainRulesManager({
       d.includes('*')
     ).length;
 
+    const fillPct = Math.min(100, Math.round((totalCount / MAX_RULES_PER_LIST) * 100));
+
     return (
       <div
-        className={`border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] ${accentHeader} flex flex-col`}
+        className={`border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] ${accentHeader} flex flex-col transition-shadow duration-200 hover:shadow-[4px_4px_0px_#0F172A] dark:hover:shadow-[4px_4px_0px_#38BDF8]`}
       >
-        <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <Icon className={`w-4 h-4 shrink-0 ${isBlock ? 'text-rose-500' : 'text-emerald-600'}`} />
-            <h3 className="font-mono text-xs font-bold uppercase tracking-wider text-slate-950 dark:text-white">
-              {isBlock ? 'Blocklist' : 'Allowlist'}
-            </h3>
-            <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
-              {totalCount}/{MAX_RULES_PER_LIST} · {wildcardCount} wildcard
-            </span>
+        <div className="px-4 pt-3 pb-2.5 border-b border-slate-200 dark:border-slate-800 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <Icon className={`w-4 h-4 shrink-0 ${isBlock ? 'text-rose-500' : 'text-emerald-600'}`} />
+              <h3 className="font-mono text-xs font-bold uppercase tracking-wider text-slate-950 dark:text-white">
+                {isBlock ? 'Blocklist' : 'Allowlist'}
+              </h3>
+              <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+                {totalCount}/{MAX_RULES_PER_LIST} · {wildcardCount} wildcard
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={totalCount === 0}
+              onClick={() => handleClearList(listKind)}
+              className="lg-pressable font-mono text-[10px] font-bold uppercase text-slate-500 hover:text-rose-600 disabled:opacity-35 cursor-pointer"
+            >
+              Clear
+            </button>
           </div>
-          <button
-            type="button"
-            disabled={totalCount === 0}
-            onClick={() => handleClearList(listKind)}
-            className="font-mono text-[10px] font-bold uppercase text-slate-500 hover:text-rose-600 disabled:opacity-35 cursor-pointer"
-          >
-            Clear
-          </button>
+          <div className="h-1.5 w-full bg-slate-100 dark:bg-slate-800 overflow-hidden" aria-hidden="true">
+            <div
+              className={`h-full transition-all duration-300 ease-out ${
+                isBlock ? 'bg-rose-500' : 'bg-emerald-500'
+              }`}
+              style={{ width: `${fillPct}%` }}
+            />
+          </div>
         </div>
 
         <div className="min-h-[180px] max-h-[380px] overflow-y-auto lg-scroll">
@@ -372,15 +385,16 @@ export function DomainRulesManager({
             </div>
           ) : (
             <ul className="divide-y divide-slate-200 dark:divide-slate-800">
-              {items.map((pattern) => {
+              {items.map((pattern, idx) => {
                 const isWild = pattern.includes('*');
                 const isEditingThis =
                   editing?.list === listKind && editing.original === pattern;
+                const stagger = idx < 6 ? `lg-enter lg-stagger-${idx + 1}` : '';
 
                 return (
                   <li
                     key={pattern}
-                    className="px-4 py-2.5 flex items-center justify-between gap-2 hover:bg-sky-50/50 dark:hover:bg-slate-800/40 transition-colors"
+                    className={`${stagger} px-4 py-2.5 flex items-center justify-between gap-2 hover:bg-sky-50/60 dark:hover:bg-slate-800/50 transition-all duration-150`}
                   >
                     {isEditingThis ? (
                       <div className="flex-1 flex flex-col gap-1 min-w-0">
@@ -452,7 +466,7 @@ export function DomainRulesManager({
                             }}
                             title="Edit rule"
                             aria-label={`Edit ${pattern}`}
-                            className="p-1 text-slate-400 hover:text-indigo-600 dark:hover:text-sky-400 cursor-pointer"
+                            className="lg-pressable p-1 text-slate-400 hover:text-indigo-600 dark:hover:text-sky-400 cursor-pointer"
                           >
                             <Pencil className="w-3.5 h-3.5" />
                           </button>
@@ -461,7 +475,7 @@ export function DomainRulesManager({
                             onClick={() => handleMoveRule(listKind, pattern)}
                             title={`Move to ${isBlock ? 'Allowlist' : 'Blocklist'}`}
                             aria-label={`Move ${pattern} to ${isBlock ? 'Allowlist' : 'Blocklist'}`}
-                            className="p-1 text-slate-400 hover:text-amber-600 dark:hover:text-amber-400 cursor-pointer"
+                            className="lg-pressable p-1 text-slate-400 hover:text-amber-600 dark:hover:text-amber-400 cursor-pointer"
                           >
                             <ArrowLeftRight className="w-3.5 h-3.5" />
                           </button>
@@ -470,7 +484,7 @@ export function DomainRulesManager({
                             onClick={() => handleRemoveRule(listKind, pattern)}
                             title="Delete rule"
                             aria-label={`Delete ${pattern}`}
-                            className="p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+                            className="lg-pressable p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -493,7 +507,10 @@ export function DomainRulesManager({
       {/* Top Composer + Live Tester Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Add Wildcard Rule Composer */}
-        <section className="lg:col-span-7 border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] shadow-[5px_5px_0px_#6366F1] overflow-hidden">
+        <section
+          onPointerMove={handleSpotlightMove}
+          className="lg-spotlight lg:col-span-7 border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] shadow-[5px_5px_0px_#6366F1] overflow-hidden"
+        >
           <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 flex-wrap">
             <div className="font-mono text-xs font-bold uppercase tracking-wider text-slate-950 dark:text-white">
               Custom Wildcard Domain Rules
@@ -563,7 +580,7 @@ export function DomainRulesManager({
                 />
                 <button
                   type="submit"
-                  className={`border-l border-slate-950 dark:border-slate-600 px-4 py-2.5 font-mono text-xs font-bold uppercase inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                  className={`lg-pressable lg-btn-shine border-l border-slate-950 dark:border-slate-600 px-4 py-2.5 font-mono text-xs font-bold uppercase inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
                     targetList === 'block'
                       ? 'bg-rose-500 text-white hover:bg-rose-600'
                       : 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
@@ -610,7 +627,7 @@ export function DomainRulesManager({
                       type="button"
                       disabled={alreadyExists}
                       onClick={() => handleAddRule(preset, targetList)}
-                      className="border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 hover:border-indigo-500 disabled:opacity-40 px-2.5 py-1 font-mono text-[11px] font-semibold cursor-pointer transition-colors"
+                      className="lg-pressable border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 hover:border-indigo-500 dark:hover:border-sky-400 disabled:opacity-40 px-2.5 py-1 font-mono text-[11px] font-semibold cursor-pointer"
                     >
                       + {preset}
                     </button>
@@ -620,16 +637,22 @@ export function DomainRulesManager({
             </div>
 
             {notice && (
-              <div className="border border-emerald-500 bg-[#BEF264] px-3 py-1.5 font-mono text-[11px] font-bold text-slate-950 uppercase">
+              <div
+                key={notice}
+                className="lg-pop border border-emerald-500 bg-[#BEF264] px-3 py-1.5 font-mono text-[11px] font-bold text-slate-950 uppercase"
+              >
                 {notice}
               </div>
             )}
           </div>
-          <PixelAccentStrip height={8} />
+          <PixelAccentStrip height={8} animated />
         </section>
 
         {/* Live Wildcard Pattern Tester */}
-        <section className="lg:col-span-5 border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] shadow-[5px_5px_0px_#0EA5E9] overflow-hidden">
+        <section
+          onPointerMove={handleSpotlightMove}
+          className="lg-spotlight lg:col-span-5 border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] shadow-[5px_5px_0px_#0EA5E9] overflow-hidden"
+        >
           <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center gap-2 font-mono text-xs font-bold uppercase text-slate-950 dark:text-white">
             <TestTube2 className="w-4 h-4 text-sky-500" />
             Live Rule Tester
@@ -647,7 +670,8 @@ export function DomainRulesManager({
             />
             {testResult && (
               <div
-                className={`border p-3.5 space-y-1.5 ${
+                key={`${testResult.info.decodedHostname}-${testResult.blockMatch ?? ''}-${testResult.allowMatch ?? ''}`}
+                className={`lg-pop border p-3.5 space-y-1.5 transition-colors ${
                   testResult.blockMatch
                     ? 'border-rose-400 bg-rose-50 dark:bg-rose-950/35'
                     : testResult.allowMatch
@@ -688,7 +712,7 @@ export function DomainRulesManager({
               Note: If a domain matches both lists, <strong>Blocklist</strong> takes priority.
             </div>
           </div>
-          <PixelAccentStrip height={8} />
+          <PixelAccentStrip height={8} animated />
         </section>
       </div>
 
@@ -734,7 +758,7 @@ export function DomainRulesManager({
           <button
             type="button"
             onClick={() => setShowImport((v) => !v)}
-            className="inline-flex items-center gap-1.5 border border-slate-300 dark:border-slate-700 px-3 py-1.5 font-mono text-[11px] font-bold uppercase hover:border-indigo-500 cursor-pointer"
+            className="lg-pressable inline-flex items-center gap-1.5 border border-slate-300 dark:border-slate-700 px-3 py-1.5 font-mono text-[11px] font-bold uppercase hover:border-indigo-500 cursor-pointer"
           >
             <Upload className="w-3.5 h-3.5" />
             Bulk Import
@@ -742,7 +766,7 @@ export function DomainRulesManager({
           <button
             type="button"
             onClick={handleExport}
-            className="inline-flex items-center gap-1.5 border border-slate-300 dark:border-slate-700 px-3 py-1.5 font-mono text-[11px] font-bold uppercase hover:border-sky-500 cursor-pointer"
+            className="lg-pressable inline-flex items-center gap-1.5 border border-slate-300 dark:border-slate-700 px-3 py-1.5 font-mono text-[11px] font-bold uppercase hover:border-sky-500 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             Export JSON
@@ -784,7 +808,7 @@ export function DomainRulesManager({
             <button
               type="button"
               onClick={handleBulkImport}
-              className="bg-indigo-600 hover:bg-indigo-500 text-white px-4 py-1.5 font-mono text-[11px] font-bold uppercase cursor-pointer"
+              className="lg-pressable lg-btn-shine bg-indigo-600 hover:bg-indigo-500 text-white px-4 py-1.5 font-mono text-[11px] font-bold uppercase cursor-pointer"
             >
               Import Rules
             </button>

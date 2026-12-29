@@ -18,13 +18,72 @@ const QUOTA_CONSUME_RATE_LIMIT = 25;
 const AUTH_RATE_LIMIT = 40;
 const TOKEN_CACHE_TTL_MS = 5 * 60_000;
 const GUEST_COOKIE_NAME = 'lg_gid';
-const GUEST_HMAC_SECRET = process.env.GUEST_QUOTA_SECRET || crypto.randomBytes(32).toString('hex');
 const QUOTA_STORE_DIR = path.resolve(__dirname, '.runtime');
 const QUOTA_STORE_PATH = path.join(QUOTA_STORE_DIR, 'guest-quota.json');
+const GUEST_SECRET_PATH = path.join(QUOTA_STORE_DIR, 'guest-secret');
 const MAX_QUOTA_KEYS = 10_000;
 const DEVICE_ID_RE = /^[A-Za-z0-9_-]{16,128}$/;
 const DEVICE_FP_RE = /^[a-f0-9]{32,128}$/i;
 const ALLOWED_QUOTA_ACTIONS = new Set(['url_scan', 'deep_scan', 'ai_brief', 'ai_message', 'ai_ask']);
+
+export function loadOrCreateGuestSecret(secretPath = GUEST_SECRET_PATH): string {
+  const envSecret = process.env.GUEST_QUOTA_SECRET?.trim();
+  if (envSecret && envSecret.length >= 16) return envSecret;
+  try {
+    if (fs.existsSync(secretPath)) {
+      const existing = fs.readFileSync(secretPath, 'utf8').trim();
+      if (/^[a-f0-9]{64}$/i.test(existing)) return existing;
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.mkdirSync(path.dirname(secretPath), { recursive: true });
+    const tmpPath = `${secretPath}.tmp`;
+    fs.writeFileSync(tmpPath, generated, { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmpPath, secretPath);
+    try {
+      fs.chmodSync(secretPath, 0o600);
+    } catch {
+      // ignore chmod failures on filesystems that don't support POSIX modes
+    }
+    return generated;
+  } catch {
+    return crypto.randomBytes(32).toString('hex');
+  }
+}
+
+const GUEST_HMAC_SECRET = loadOrCreateGuestSecret();
+
+function parseAllowedExtensionOrigins(): Set<string> {
+  const raw = process.env.ALLOWED_EXTENSION_ORIGINS ?? '';
+  const set = new Set<string>();
+  for (const part of raw.split(',')) {
+    const trimmed = part.trim().replace(/\/+$/, '');
+    if (trimmed.startsWith('chrome-extension://') && /^chrome-extension:\/\/[a-p]{32}$/.test(trimmed)) {
+      set.add(trimmed);
+    }
+  }
+  return set;
+}
+
+const ALLOWED_EXTENSION_ORIGINS = parseAllowedExtensionOrigins();
+
+export function isOriginAllowedForCors(origin: string | undefined, req: Pick<Request, 'headers'>): boolean {
+  if (!origin) return false;
+  const normalized = origin.trim().replace(/\/+$/, '');
+  if (!normalized) return false;
+  if (ALLOWED_EXTENSION_ORIGINS.has(normalized)) return true;
+  const appUrl = process.env.APP_URL?.trim().replace(/\/+$/, '');
+  if (appUrl && normalized === appUrl) return true;
+  const fwdHost = typeof req.headers['x-forwarded-host'] === 'string' ? req.headers['x-forwarded-host'].split(',')[0].trim() : '';
+  const host = fwdHost || (typeof req.headers.host === 'string' ? req.headers.host.trim() : '');
+  if (host) {
+    try {
+      if (new URL(normalized).host === host) return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
 
 function loadFirebaseWebApiKey(): string {
   if (process.env.FIREBASE_WEB_API_KEY?.trim()) return process.env.FIREBASE_WEB_API_KEY.trim();
@@ -130,16 +189,16 @@ function parseCookie(header: string | undefined, name: string): string | null {
   return null;
 }
 
-function signGuestId(id: string): string {
-  const sig = crypto.createHmac('sha256', GUEST_HMAC_SECRET).update(id).digest('hex').slice(0, 24);
+export function signGuestId(id: string, secret = GUEST_HMAC_SECRET): string {
+  const sig = crypto.createHmac('sha256', secret).update(id).digest('hex').slice(0, 24);
   return `${id}.${sig}`;
 }
 
-function verifyGuestCookie(raw: string | null): string | null {
+export function verifyGuestCookie(raw: string | null, secret = GUEST_HMAC_SECRET): string | null {
   if (!raw || !raw.includes('.')) return null;
   const [id, sig] = raw.split('.');
   if (!id || !sig || id.length < 16 || id.length > 64) return null;
-  const expected = crypto.createHmac('sha256', GUEST_HMAC_SECRET).update(id).digest('hex').slice(0, 24);
+  const expected = crypto.createHmac('sha256', secret).update(id).digest('hex').slice(0, 24);
   try {
     return crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected)) ? id : null;
   } catch {
@@ -163,7 +222,8 @@ interface ResolvedGuestKeys {
   cookieKey: string | null;
   deviceIdKey: string | null;
   fpKey: string | null;
-  allKeys: string[];
+  /** Identifiers scoped to the individual browser/device (IP excluded to avoid shared-NAT lockouts). */
+  quotaKeys: string[];
 }
 
 function resolveGuestKeys(req: Request, res: Response, issueCookie: boolean): ResolvedGuestKeys {
@@ -191,13 +251,14 @@ function resolveGuestKeys(req: Request, res: Response, issueCookie: boolean): Re
       : '';
   const fpKey = DEVICE_FP_RE.test(rawFp) ? `fp:${sha256(`fp:${rawFp}`).slice(0, 32)}` : null;
 
-  const allKeys = [ipKey, cookieKey, deviceIdKey, fpKey].filter((k): k is string => Boolean(k));
-  return { ipKey, cookieKey, deviceIdKey, fpKey, allKeys };
+  // Enforce the 5-check quota strictly on device/browser identity — IP is used only for rate limiting.
+  const quotaKeys = [cookieKey, deviceIdKey, fpKey].filter((k): k is string => Boolean(k));
+  return { ipKey, cookieKey, deviceIdKey, fpKey, quotaKeys };
 }
 
 function getGuestUsed(keys: ResolvedGuestKeys): number {
   let maxUsed = 0;
-  for (const key of keys.allKeys) {
+  for (const key of keys.quotaKeys) {
     const entry = guestUsageByKey.get(key);
     if (entry && entry.used > maxUsed) maxUsed = entry.used;
   }
@@ -205,12 +266,30 @@ function getGuestUsed(keys: ResolvedGuestKeys): number {
 }
 
 function recordGuestUsage(keys: ResolvedGuestKeys, nextUsed: number): void {
+  if (keys.quotaKeys.length === 0) return;
   const now = Date.now();
   const clamped = Math.min(Math.max(0, nextUsed), FREE_GUEST_LIMIT);
-  for (const key of keys.allKeys) {
+  for (const key of keys.quotaKeys) {
     guestUsageByKey.set(key, { used: clamped, updatedAt: now });
   }
   scheduleGuestQuotaFlush();
+}
+
+interface PendingGuestQuota {
+  keys: ResolvedGuestKeys;
+  usedBefore: number;
+  committed: boolean;
+  commit: () => number;
+}
+
+function commitGuestQuota(res: Response): number | null {
+  const pending = res.locals?.pendingGuestQuota as PendingGuestQuota | undefined;
+  if (!pending) return null;
+  const remaining = pending.commit();
+  if (!res.headersSent) {
+    res.setHeader('X-LinkGuard-Guest-Remaining', String(remaining));
+  }
+  return remaining;
 }
 
 function checkRateLimit(key: string, maxRequests: number): { allowed: boolean; retryAfterSec: number } {
@@ -252,7 +331,8 @@ async function verifyFirebaseIdToken(idToken: string): Promise<string | null> {
     if (!res.ok) return null;
     const data = (await res.json()) as { users?: Array<{ localId?: string; emailVerified?: boolean }> };
     const user = data?.users?.[0];
-    if (!user?.localId) return null;
+    // Match Firestore security rules: require verified email on server-side AI routes too
+    if (!user?.localId || user.emailVerified !== true) return null;
     if (verifiedTokenCache.size > 2000) {
       verifiedTokenCache.clear();
     }
@@ -263,62 +343,77 @@ async function verifyFirebaseIdToken(idToken: string): Promise<string | null> {
   }
 }
 
-async function resolveAuthenticatedUid(req: Request): Promise<string | null> {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
-  return verifyFirebaseIdToken(authHeader.slice(7).trim());
-}
-
-async function aiGuardMiddleware(req: Request, res: Response, next: NextFunction): Promise<void> {
-  const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    const uid = await verifyFirebaseIdToken(authHeader.slice(7).trim());
-    if (!uid) {
-      res.status(401).json({ error: 'Your session expired. Please sign in again to use AI tools.' });
+function createAiGuardMiddleware(
+  verifyTokenFn: (token: string) => Promise<string | null>,
+  checkAiConfiguredFn: () => boolean
+) {
+  return async function aiGuardMiddleware(req: Request, res: Response, next: NextFunction): Promise<void> {
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      const uid = await verifyTokenFn(authHeader.slice(7).trim());
+      if (!uid) {
+        res.status(401).json({ error: 'Your session expired or your email is unverified. Please sign in again to use AI tools.' });
+        return;
+      }
+      const rl = checkRateLimit(`uid:${uid}`, AUTH_RATE_LIMIT);
+      if (!rl.allowed) {
+        res.setHeader('Retry-After', String(rl.retryAfterSec));
+        res.status(429).json({ error: `Rate limit reached. Try again in ${rl.retryAfterSec}s.` });
+        return;
+      }
+      next();
       return;
     }
-    const rl = checkRateLimit(`uid:${uid}`, AUTH_RATE_LIMIT);
+
+    // Guest path: rate-limit by IP, enforce 5 free checks strictly by signed cookie + device ID + fingerprint
+    const keys = resolveGuestKeys(req, res, true);
+    const rl = checkRateLimit(keys.ipKey, GUEST_RATE_LIMIT);
     if (!rl.allowed) {
       res.setHeader('Retry-After', String(rl.retryAfterSec));
-      res.status(429).json({ error: `Rate limit reached. Try again in ${rl.retryAfterSec}s.` });
+      res.status(429).json({ error: `Too many requests. Please wait ${rl.retryAfterSec}s and try again.` });
       return;
     }
+
+    const used = getGuestUsed(keys);
+    if (used >= FREE_GUEST_LIMIT) {
+      recordGuestUsage(keys, used);
+      res.setHeader('X-LinkGuard-Guest-Remaining', '0');
+      res.status(402).json({
+        error: `Free limit reached (${FREE_GUEST_LIMIT}/${FREE_GUEST_LIMIT}) on this device or browser. Sign in with Google for unlimited checks and cloud history.`,
+        code: 'GUEST_QUOTA_EXCEEDED',
+        used,
+        remaining: 0,
+        limit: FREE_GUEST_LIMIT,
+      });
+      return;
+    }
+
+    if (!checkAiConfiguredFn()) {
+      res.setHeader('X-LinkGuard-Guest-Remaining', String(Math.max(0, FREE_GUEST_LIMIT - used)));
+      res.status(503).json({ error: 'Gemini AI is not configured. Check Settings > Secrets.' });
+      return;
+    }
+
+    // Defer quota deduction until the AI call actually succeeds so failed requests never burn a guest check.
+    res.setHeader('X-LinkGuard-Guest-Remaining', String(Math.max(0, FREE_GUEST_LIMIT - used)));
+    const pending: PendingGuestQuota = {
+      keys,
+      usedBefore: used,
+      committed: false,
+      commit: () => {
+        if (pending.committed) {
+          return Math.max(0, FREE_GUEST_LIMIT - getGuestUsed(keys));
+        }
+        pending.committed = true;
+        const latestUsed = getGuestUsed(keys);
+        const nextUsed = Math.min(FREE_GUEST_LIMIT, Math.max(pending.usedBefore, latestUsed) + 1);
+        recordGuestUsage(keys, nextUsed);
+        return Math.max(0, FREE_GUEST_LIMIT - nextUsed);
+      },
+    };
+    res.locals.pendingGuestQuota = pending;
     next();
-    return;
-  }
-
-  // Guest path: rate-limit + enforce shared 5 free checks across IP, signed cookie, device ID, and fingerprint
-  const keys = resolveGuestKeys(req, res, true);
-  const rl = checkRateLimit(keys.ipKey, GUEST_RATE_LIMIT);
-  if (!rl.allowed) {
-    res.setHeader('Retry-After', String(rl.retryAfterSec));
-    res.status(429).json({ error: `Too many requests. Please wait ${rl.retryAfterSec}s and try again.` });
-    return;
-  }
-
-  const used = getGuestUsed(keys);
-  if (used >= FREE_GUEST_LIMIT) {
-    res.setHeader('X-LinkGuard-Guest-Remaining', '0');
-    res.status(402).json({
-      error: `Free limit reached (${FREE_GUEST_LIMIT}/${FREE_GUEST_LIMIT}) on this device or browser. Sign in with Google for unlimited checks and cloud history.`,
-      code: 'GUEST_QUOTA_EXCEEDED',
-      used,
-      remaining: 0,
-      limit: FREE_GUEST_LIMIT,
-    });
-    return;
-  }
-
-  // Don't burn a guest's free check if the server AI key is not configured
-  if (!hasApiKey()) {
-    res.status(503).json({ error: 'Gemini AI is not configured. Check Settings > Secrets.' });
-    return;
-  }
-
-  const nextUsed = used + 1;
-  recordGuestUsage(keys, nextUsed);
-  res.setHeader('X-LinkGuard-Guest-Remaining', String(Math.max(0, FREE_GUEST_LIMIT - nextUsed)));
-  next();
+  };
 }
 
 const ai = new GoogleGenAI({
@@ -382,8 +477,16 @@ function extractErrorMessage(err: unknown): { status: number; message: string } 
   return { status, message: msg.slice(0, 220) };
 }
 
-async function handleQuotaStatus(req: Request, res: Response): Promise<void> {
-  const uid = await resolveAuthenticatedUid(req);
+async function handleQuotaStatus(
+  req: Request,
+  res: Response,
+  verifyTokenFn: (token: string) => Promise<string | null> = verifyFirebaseIdToken
+): Promise<void> {
+  const authHeader = req.headers.authorization;
+  const uid =
+    authHeader && authHeader.startsWith('Bearer ')
+      ? await verifyTokenFn(authHeader.slice(7).trim())
+      : null;
   if (uid) {
     res.json({ signedIn: true, limit: FREE_GUEST_LIMIT, used: 0, remaining: null });
     return;
@@ -402,24 +505,54 @@ async function handleQuotaStatus(req: Request, res: Response): Promise<void> {
   });
 }
 
-async function startServer() {
+export function createApiApp(options?: {
+  aiClient?: Pick<GoogleGenAI, 'interactions'>;
+  verifyToken?: (token: string) => Promise<string | null>;
+  isAiConfigured?: () => boolean;
+}) {
+  const aiClient = options?.aiClient ?? ai;
+  const checkAiConfigured = options?.isAiConfigured ?? hasApiKey;
   const app = express();
   app.use(express.json({ limit: '100kb' }));
 
-  // Health endpoint
-  app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({ ok: true, aiConfigured: hasApiKey() });
+  // Origin-checked CORS for cross-origin extension calls (never wildcard * with credentials)
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+    if (origin && isOriginAllowedForCors(origin, req)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader(
+        'Access-Control-Allow-Headers',
+        'Content-Type, Authorization, X-LinkGuard-Device-Id, X-LinkGuard-Device-Fp, X-Requested-With'
+      );
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Expose-Headers', 'X-LinkGuard-Guest-Remaining, Retry-After');
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
   });
 
-  // Shared guest quota status endpoints (does not consume quota)
-  app.get('/api/quota/status', handleQuotaStatus);
-  app.get('/api/ai/quota', handleQuotaStatus);
+  // Health endpoint
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({ ok: true, aiConfigured: checkAiConfigured() });
+  });
 
-  // Atomically consume 1 free check across IP, signed cookie, device ID, and browser fingerprint
+  const verifyBearer = options?.verifyToken ?? verifyFirebaseIdToken;
+  const aiGuardMiddleware = createAiGuardMiddleware(verifyBearer, checkAiConfigured);
+
+  // Shared guest quota status endpoints (does not consume quota)
+  app.get('/api/quota/status', (req: Request, res: Response) => handleQuotaStatus(req, res, verifyBearer));
+  app.get('/api/ai/quota', (req: Request, res: Response) => handleQuotaStatus(req, res, verifyBearer));
+
+  // Atomically consume 1 free check across signed cookie, device ID, and browser fingerprint (IP is rate-limit only)
   app.post('/api/quota/consume', async (req: Request, res: Response) => {
     const authHeader = req.headers.authorization;
     if (authHeader && authHeader.startsWith('Bearer ')) {
-      const uid = await verifyFirebaseIdToken(authHeader.slice(7).trim());
+      const uid = await verifyBearer(authHeader.slice(7).trim());
       if (uid) {
         res.json({ allowed: true, signedIn: true, limit: FREE_GUEST_LIMIT, used: 0, remaining: null });
         return;
@@ -473,7 +606,7 @@ async function startServer() {
 
   // 1. AI Site Security Brief (Structured JSON)
   app.post('/api/ai/explain-site', aiGuardMiddleware, async (req: Request, res: Response) => {
-    if (!hasApiKey()) {
+    if (!checkAiConfigured()) {
       res.status(503).json({ error: 'Gemini AI is not configured. Check Settings > Secrets.' });
       return;
     }
@@ -508,7 +641,7 @@ async function startServer() {
         signalsText ? `Detected signals:\n${signalsText}` : 'Detected signals: none',
       ].join('\n');
 
-      const interaction = await ai.interactions.create({
+      const interaction = await aiClient.interactions.create({
         model: MODEL,
         system_instruction:
           'You are LinkGuard AI, a calm, friendly, expert cybersecurity advisor for everyday users. Analyze the provided link scan signals accurately without inventing facts not supported by the signals. Keep every field concise, plain-English, and immediately actionable.',
@@ -571,6 +704,7 @@ async function startServer() {
       }
 
       const parsed = JSON.parse(rawText);
+      commitGuestQuota(res);
       res.json(parsed);
     } catch (err) {
       const { status, message } = extractErrorMessage(err);
@@ -580,7 +714,7 @@ async function startServer() {
 
   // 2. AI Scam / Phishing Message Scanner (Structured JSON)
   app.post('/api/ai/scan-message', aiGuardMiddleware, async (req: Request, res: Response) => {
-    if (!hasApiKey()) {
+    if (!checkAiConfigured()) {
       res.status(503).json({ error: 'Gemini AI is not configured. Check Settings > Secrets.' });
       return;
     }
@@ -592,7 +726,7 @@ async function startServer() {
     }
 
     try {
-      const interaction = await ai.interactions.create({
+      const interaction = await aiClient.interactions.create({
         model: MODEL,
         system_instruction:
           'You are LinkGuard AI, a scam and social-engineering detector protecting users from phishing SMS, WhatsApp texts, fake emails, delivery scams, KYC lures, crypto wallet swaps, and ClickFix prompts. Analyze the pasted message carefully. Flag exact deceptive phrases as redFlags. Be calm and practical.',
@@ -643,7 +777,9 @@ async function startServer() {
         return;
       }
 
-      res.json(JSON.parse(rawText));
+      const parsed = JSON.parse(rawText);
+      commitGuestQuota(res);
+      res.json(parsed);
     } catch (err) {
       const { status, message: errMsg } = extractErrorMessage(err);
       res.status(status).json({ error: errMsg });
@@ -652,7 +788,7 @@ async function startServer() {
 
   // 3. Streaming AI Safety Advisor (SSE)
   app.post('/api/ai/ask', aiGuardMiddleware, async (req: Request, res: Response) => {
-    if (!hasApiKey()) {
+    if (!checkAiConfigured()) {
       res.status(503).json({ error: 'Gemini AI is not configured. Check Settings > Secrets.' });
       return;
     }
@@ -674,7 +810,7 @@ async function startServer() {
     };
 
     try {
-      const stream = await ai.interactions.create({
+      const stream = await aiClient.interactions.create({
         model: MODEL,
         system_instruction:
           'You are LinkGuard AI, a calm, concise personal web-security copilot. Answer the user directly in 2 to 4 crisp sentences (or short bullets when helpful). Never use scary jargon. Ground your advice in the provided live scan context.',
@@ -684,8 +820,16 @@ async function startServer() {
         store: false,
       });
 
+      let quotaCommittedForStream = false;
       for await (const event of stream) {
         if (event.event_type === 'step.delta' && event.delta.type === 'text' && event.delta.text) {
+          if (!quotaCommittedForStream) {
+            quotaCommittedForStream = true;
+            const remaining = commitGuestQuota(res);
+            if (remaining !== null) {
+              writeEvent({ type: 'quota', remaining });
+            }
+          }
           writeEvent({ type: 'delta', text: event.delta.text });
         }
       }
@@ -697,6 +841,18 @@ async function startServer() {
       res.end();
     }
   });
+
+  return app;
+}
+
+export function resetQuotaStateForTests(): void {
+  guestUsageByKey.clear();
+  rateBuckets.clear();
+  verifiedTokenCache.clear();
+}
+
+async function startServer() {
+  const app = createApiApp();
 
   // Vite dev middleware or production static serving
   const isProd = process.env.NODE_ENV === 'production';
@@ -723,7 +879,13 @@ async function startServer() {
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start LinkGuard server:', err);
-  process.exit(1);
-});
+const isDirectRun =
+  Boolean(process.argv[1]) &&
+  path.resolve(process.argv[1]) === path.resolve(__filename);
+
+if (isDirectRun) {
+  startServer().catch((err) => {
+    console.error('Failed to start LinkGuard server:', err);
+    process.exit(1);
+  });
+}

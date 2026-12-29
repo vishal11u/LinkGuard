@@ -135,8 +135,17 @@ export default function App() {
   const [deepScanTrigger, setDeepScanTrigger] = useState(0);
   const [shortcutToast, setShortcutToast] = useState<string | null>(null);
   const [popupHighlight, setPopupHighlight] = useState(false);
+  const [lastTrapId, setLastTrapId] = useState<string | null>(null);
   const popupContainerRef = useRef<HTMLDivElement | null>(null);
   const shortcutToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const handleSpotlightMove = (event: React.PointerEvent<HTMLElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const x = ((event.clientX - rect.left) / rect.width) * 100;
+    const y = ((event.clientY - rect.top) / rect.height) * 100;
+    event.currentTarget.style.setProperty('--mx', `${x.toFixed(1)}%`);
+    event.currentTarget.style.setProperty('--my', `${y.toFixed(1)}%`);
+  };
 
   const showShortcutToast = (message: string) => {
     setShortcutToast(message);
@@ -738,10 +747,36 @@ export default function App() {
     ? { text: '!', bg: 'bg-amber-400 text-slate-950 border-amber-500', pixel: '#D97706' }
     : { text: 'OK', bg: 'bg-emerald-500 text-slate-950 border-emerald-600', pixel: '#059669' };
 
+  const riskBarColor = !settings.enabled
+    ? 'bg-slate-400'
+    : assessment.score >= 70
+    ? 'bg-rose-500'
+    : assessment.score >= 30
+    ? 'bg-amber-400'
+    : 'bg-emerald-500';
+
+  const popupAura = !settings.enabled
+    ? ''
+    : assessment.score >= 70
+    ? 'shadow-[0_0_48px_-14px_rgba(244,63,94,0.42)]'
+    : assessment.score >= 30
+    ? 'shadow-[0_0_48px_-14px_rgba(245,158,11,0.36)]'
+    : 'shadow-[0_0_48px_-14px_rgba(16,185,129,0.32)]';
+
   return (
-    <div className="min-h-screen lg-grid-bg text-slate-950 dark:text-slate-50 flex flex-col">
+    <div className="min-h-screen lg-grid-bg text-slate-950 dark:text-slate-50 flex flex-col overflow-x-clip">
+      {/* Subtle drifting ambient backdrop orbs (compositor-only, reduced-motion safe) */}
+      <div
+        aria-hidden="true"
+        className="lg-ambient-orb -top-28 -left-24 h-[380px] w-[380px] bg-sky-400/20 dark:bg-sky-500/15"
+      />
+      <div
+        aria-hidden="true"
+        className="lg-ambient-orb lg-ambient-orb-2 top-[34%] -right-28 h-[420px] w-[420px] bg-indigo-400/20 dark:bg-indigo-500/18"
+      />
+
       {/* Top Bar: 3-Zone Contract */}
-      <header className="sticky top-0 z-30 bg-white/90 dark:bg-[#0B1120]/90 backdrop-blur-md border-b border-slate-950/15 dark:border-white/15">
+      <header className="sticky top-0 z-30 bg-white/85 dark:bg-[#0B1120]/85 backdrop-blur-md border-b border-slate-950/15 dark:border-white/15 transition-colors duration-200">
         <div className="max-w-[1200px] mx-auto px-6 h-16 flex items-center justify-between gap-8">
           <Link
             to="/"
@@ -810,7 +845,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => openLoginModal()}
-                className="inline-flex items-center gap-1.5 border border-indigo-600 bg-indigo-600 hover:bg-indigo-500 px-3 py-2 font-mono text-[11px] font-bold uppercase text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="lg-pressable lg-btn-shine inline-flex items-center gap-1.5 border border-indigo-600 bg-indigo-600 hover:bg-indigo-500 px-3 py-2 font-mono text-[11px] font-bold uppercase text-white whitespace-nowrap shrink-0 cursor-pointer"
               >
                 Sign In
               </button>
@@ -819,9 +854,15 @@ export default function App() {
             <button
               type="button"
               onClick={toggleTheme}
-              className="inline-flex items-center gap-1.5 border border-slate-950 dark:border-slate-600 bg-slate-950 dark:bg-sky-500 px-3 py-2 font-mono text-[11px] font-bold uppercase text-white dark:text-slate-950 hover:bg-indigo-600 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
+              className="lg-pressable inline-flex items-center gap-1.5 border border-slate-950 dark:border-slate-600 bg-slate-950 dark:bg-sky-500 px-3 py-2 font-mono text-[11px] font-bold uppercase text-white dark:text-slate-950 hover:bg-indigo-600 dark:hover:bg-sky-400 whitespace-nowrap shrink-0 cursor-pointer"
             >
-              {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+              <span
+                key={darkMode ? 'sun' : 'moon'}
+                className="inline-flex lg-pop"
+              >
+                {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+              </span>
               <span className="hidden sm:inline">{darkMode ? 'Light' : 'Dark'}</span>
             </button>
           </div>
@@ -856,11 +897,14 @@ export default function App() {
         </div>
       </header>
 
-      <main className="flex-1 max-w-[1200px] w-full mx-auto px-5 sm:px-6 py-7 space-y-6">
+      <main className="relative z-10 flex-1 max-w-[1200px] w-full mx-auto px-5 sm:px-6 py-7 space-y-6">
         {/* Fresh 2027 Hero Banner (shown on interactive workbench routes) */}
         {showWorkbenchHero && (
-          <section className="border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] shadow-[6px_6px_0px_#0F172A] dark:shadow-[6px_6px_0px_#6366F1] flex flex-col overflow-hidden">
-            <div className="p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-6 bg-gradient-to-r from-white via-sky-50/40 to-indigo-50/60 dark:from-[#0F172A] dark:via-slate-900 dark:to-indigo-950/35">
+          <section
+            onPointerMove={handleSpotlightMove}
+            className="lg-spotlight lg-enter border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] shadow-[6px_6px_0px_#0F172A] dark:shadow-[6px_6px_0px_#6366F1] flex flex-col overflow-hidden transition-shadow duration-300"
+          >
+            <div className="p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-6 bg-gradient-to-r from-white/95 via-sky-50/45 to-indigo-50/60 dark:from-[#0F172A]/95 dark:via-slate-900/90 dark:to-indigo-950/35">
               <div className="space-y-2 max-w-2xl">
                 <div className="flex items-center gap-2 text-xs font-medium text-slate-600 dark:text-slate-400 flex-wrap">
                   <span className="font-semibold text-indigo-600 dark:text-indigo-400 inline-flex items-center gap-1">
@@ -892,27 +936,37 @@ export default function App() {
                 </p>
               </div>
 
-              <div className="flex items-center gap-4 border border-slate-950 dark:border-slate-600 bg-white dark:bg-[#0B1120] px-4 py-3 shrink-0 self-start md:self-auto">
+              <div className="flex items-center gap-4 border border-slate-950 dark:border-slate-600 bg-white dark:bg-[#0B1120] px-4 py-3 shrink-0 self-start md:self-auto transition-colors duration-300">
                 <PixelScore
                   value={assessment.score}
                   paused={!settings.enabled}
                   pixelSize={6}
                   color={badge.pixel}
                 />
-                <div className="space-y-1">
+                <div className="space-y-1.5 min-w-[78px]">
                   <div className="font-mono text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">
                     Live Badge
                   </div>
-                  <span className={`inline-block border px-2 py-0.5 font-mono text-xs font-extrabold ${badge.bg}`}>
+                  <span
+                    key={badge.text}
+                    className={`lg-pop inline-block border px-2 py-0.5 font-mono text-xs font-extrabold ${badge.bg}`}
+                  >
                     {badge.text}
                   </span>
+                  <div className="h-1.5 w-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className={`h-full transition-[width,background-color] duration-500 ease-out ${riskBarColor}`}
+                      style={{ width: settings.enabled ? `${Math.max(4, assessment.score)}%` : '0%' }}
+                    />
+                  </div>
                 </div>
               </div>
             </div>
-            <PixelAccentStrip height={8} />
+            <PixelAccentStrip height={8} animated />
           </section>
         )}
 
+        <div key={location.pathname} className="lg-page-enter">
         <Routes>
           {/* ── ROUTE 1: Live Popup & Interactive Simulator ── */}
           <Route
@@ -920,7 +974,10 @@ export default function App() {
             element={
               <div className="grid grid-cols-1 lg:grid-cols-[1fr_380px] gap-6 items-start">
             {/* Left Interactive Controls */}
-            <div className="border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] shadow-[5px_5px_0px_#0EA5E9] divide-y divide-slate-200 dark:divide-slate-800">
+            <div
+              onPointerMove={handleSpotlightMove}
+              className="lg-spotlight border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] shadow-[5px_5px_0px_#0EA5E9] divide-y divide-slate-200 dark:divide-slate-800"
+            >
               {/* Custom URL Input */}
               <section className="p-5 space-y-3">
                 <div className="flex items-baseline justify-between gap-3">
@@ -953,7 +1010,7 @@ export default function App() {
                   </div>
                   <button
                     type="submit"
-                    className="border-l border-slate-950 dark:border-slate-600 bg-sky-500 hover:bg-sky-400 px-4 py-2.5 font-mono text-xs font-bold uppercase text-slate-950 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    className="lg-btn-shine border-l border-slate-950 dark:border-slate-600 bg-sky-500 hover:bg-sky-400 active:scale-[0.98] px-4 py-2.5 font-mono text-xs font-bold uppercase text-slate-950 transition-all cursor-pointer whitespace-nowrap shrink-0"
                   >
                     Scan URL
                   </button>
@@ -976,20 +1033,21 @@ export default function App() {
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {TEST_SCENARIOS.map((sc) => {
+                  {TEST_SCENARIOS.map((sc, idx) => {
                     const active = selectedScenarioId === sc.id;
                     const isSafe = sc.id === 'safe';
+                    const staggerClass = `lg-stagger-${Math.min(idx + 1, 6)}`;
                     return (
                       <button
                         key={sc.id}
                         type="button"
                         onClick={() => applyScenario(sc)}
-                        className={`text-left border p-3.5 transition-all duration-150 cursor-pointer hover:-translate-y-0.5 ${
+                        className={`lg-pressable lg-enter ${staggerClass} text-left border p-3.5 cursor-pointer ${
                           active
                             ? isSafe
                               ? 'border-emerald-600 bg-emerald-50 dark:bg-emerald-950/35 dark:border-emerald-400 shadow-[3px_3px_0px_#10B981]'
                               : 'border-rose-500 bg-rose-50 dark:bg-rose-950/35 dark:border-rose-400 shadow-[3px_3px_0px_#F43F5E]'
-                            : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/50 hover:border-slate-950 dark:hover:border-sky-400'
+                            : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 hover:border-slate-950 dark:hover:border-sky-400 hover:bg-white dark:hover:bg-slate-900'
                         }`}
                       >
                         <div className="font-mono text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">
@@ -1034,12 +1092,23 @@ export default function App() {
                     { id: 'notification' as const, label: 'Push Spam', icon: Bell, hover: 'hover:border-amber-500 hover:bg-amber-50 dark:hover:bg-amber-950/40' },
                   ].map((btn) => {
                     const Icon = btn.icon;
+                    const justTriggered = lastTrapId === btn.id;
                     return (
                       <button
                         key={btn.id}
                         type="button"
-                        onClick={() => triggerEvent(btn.id)}
-                        className={`inline-flex items-center gap-1.5 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 font-mono text-[11px] font-semibold transition-colors cursor-pointer ${btn.hover}`}
+                        onClick={() => {
+                          triggerEvent(btn.id);
+                          setLastTrapId(btn.id);
+                          setPopupHighlight(true);
+                          setTimeout(() => setLastTrapId((curr) => (curr === btn.id ? null : curr)), 650);
+                          setTimeout(() => setPopupHighlight(false), 650);
+                        }}
+                        className={`lg-pressable inline-flex items-center gap-1.5 border px-3 py-2 font-mono text-[11px] font-semibold cursor-pointer ${
+                          justTriggered
+                            ? 'lg-pop border-indigo-600 bg-indigo-50 text-indigo-800 dark:border-sky-400 dark:bg-indigo-950/50 dark:text-sky-200'
+                            : `border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 ${btn.hover}`
+                        }`}
                       >
                         <Icon className="w-3.5 h-3.5" />
                         {btn.label}
@@ -1076,12 +1145,49 @@ export default function App() {
                   </span>
                 </div>
               </section>
+
+              {/* Quick Interactive Shortcuts Strip */}
+              <section className="px-5 py-3.5 bg-slate-50/70 dark:bg-slate-900/40 flex flex-wrap items-center justify-between gap-2.5">
+                <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">
+                  <Keyboard className="w-3.5 h-3.5 text-indigo-600 dark:text-sky-400" />
+                  Quick actions
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  {LINKGUARD_SHORTCUTS.map((sc) => (
+                    <button
+                      key={sc.id}
+                      type="button"
+                      onClick={() => {
+                        const keysLabel = formatShortcutKeys(sc);
+                        if (sc.id === 'open-popup') {
+                          setPopupHighlight(true);
+                          popupContainerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                          setTimeout(() => setPopupHighlight(false), 900);
+                          showShortcutToast(`Popup focused (${keysLabel})`);
+                        } else if (sc.id === 'trigger-deep-scan') {
+                          setDeepScanTrigger((n) => n + 1);
+                          showShortcutToast(`Deep Scan triggered (${keysLabel})`);
+                        } else {
+                          navigate('/rules');
+                          showShortcutToast(`Opened Rules (${keysLabel})`);
+                        }
+                      }}
+                      className="lg-pressable inline-flex items-center gap-1.5 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-slate-800 dark:text-slate-200 hover:border-indigo-500 dark:hover:border-sky-400 cursor-pointer"
+                    >
+                      <span>{sc.label}</span>
+                      <kbd className="font-mono text-[9px] text-slate-500 dark:text-slate-400">
+                        {formatShortcutKeys(sc)}
+                      </kbd>
+                    </button>
+                  ))}
+                </div>
+              </section>
             </div>
 
             {/* Right Column: Extension Popup Preview */}
             <div
               ref={popupContainerRef}
-              className={`flex flex-col items-center gap-3 w-full transition-shadow duration-300 ${
+              className={`flex flex-col items-center gap-3 w-full transition-all duration-300 ${popupAura} ${
                 popupHighlight ? 'ring-2 ring-indigo-500 ring-offset-4 ring-offset-transparent' : ''
               }`}
             >
@@ -1090,7 +1196,7 @@ export default function App() {
                   <Globe className="w-3.5 h-3.5 text-sky-500 shrink-0" />
                   <span className="truncate font-semibold">{assessment.domainInfo.decodedHostname}</span>
                 </div>
-                <span className={`border px-1.5 py-0.5 font-mono text-[10px] font-bold shrink-0 ${badge.bg}`}>
+                <span key={badge.text} className={`lg-pop border px-1.5 py-0.5 font-mono text-[10px] font-bold shrink-0 ${badge.bg}`}>
                   {badge.text}
                 </span>
               </div>
@@ -1228,7 +1334,10 @@ export default function App() {
             path="/setup"
             element={
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-                <div className="border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] shadow-[5px_5px_0px_#10B981] divide-y divide-slate-200 dark:divide-slate-800">
+                <div
+                  onPointerMove={handleSpotlightMove}
+                  className="lg-spotlight lg-enter lg-stagger-1 border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] shadow-[5px_5px_0px_#10B981] divide-y divide-slate-200 dark:divide-slate-800 overflow-hidden"
+                >
                   <div className="p-5 space-y-3">
                     <h2 className="font-mono text-xs font-bold uppercase tracking-wider">
                       01 · Build &amp; load unpacked
@@ -1238,9 +1347,9 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => copyText('build', 'npm install && npm run build')}
-                        className="border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1 hover:bg-sky-500 hover:text-slate-950 cursor-pointer transition-colors"
+                        className="lg-pressable border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-1 hover:bg-sky-500 hover:text-slate-950 cursor-pointer"
                       >
-                        {copiedCmd === 'build' ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                        {copiedCmd === 'build' ? <Check className="lg-pop w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
                       </button>
                     </div>
                     <ol className="text-xs text-slate-600 dark:text-slate-300 space-y-2 leading-relaxed list-decimal pl-4">
@@ -1255,19 +1364,19 @@ export default function App() {
                       02 · Safe verification tests
                     </h2>
                     <div className="space-y-2 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                      <div>
+                      <div className="p-2 -mx-2 hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors">
                         <span className="border border-rose-300 bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-200 px-1 py-0.5 font-mono text-[10px] font-bold uppercase mr-1.5">
                           IDN
                         </span>
                         <span className="font-mono font-bold text-slate-950 dark:text-white">https://xn--80ak6aa92e.com</span> — flags 5 Cyrillic lookalike chars mimicking apple.com.
                       </div>
-                      <div>
+                      <div className="p-2 -mx-2 hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors">
                         <span className="border border-amber-300 bg-amber-100 text-amber-900 dark:bg-amber-500/20 dark:text-amber-200 px-1 py-0.5 font-mono text-[10px] font-bold uppercase mr-1.5">
                           URL
                         </span>
                         <span className="font-mono font-bold text-slate-950 dark:text-white">https://amazon.com.secure-login.xyz</span> — extracts true root <span className="font-mono">secure-login.xyz</span>.
                       </div>
-                      <div>
+                      <div className="p-2 -mx-2 hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors">
                         <span className="border border-rose-300 bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-200 px-1 py-0.5 font-mono text-[10px] font-bold uppercase mr-1.5">
                           FILE
                         </span>
@@ -1275,17 +1384,20 @@ export default function App() {
                       </div>
                     </div>
                   </div>
-                  <PixelAccentStrip height={8} />
+                  <PixelAccentStrip height={8} animated />
                 </div>
 
-                <div className="border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] shadow-[5px_5px_0px_#0F172A] dark:shadow-[5px_5px_0px_#0EA5E9] flex flex-col">
+                <div
+                  onPointerMove={handleSpotlightMove}
+                  className="lg-spotlight lg-enter lg-stagger-2 border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] shadow-[5px_5px_0px_#0F172A] dark:shadow-[5px_5px_0px_#0EA5E9] flex flex-col overflow-hidden"
+                >
                   <div className="border-b border-slate-950 dark:border-slate-700 bg-slate-950 text-[#BEF264] px-4 py-2 font-mono text-[11px] font-bold uppercase">
                     Extension File Tree
                   </div>
                   <pre className="p-4 font-mono text-[11px] leading-relaxed text-slate-700 dark:text-slate-300 overflow-x-auto">
                     {EXTENSION_FILE_TREE}
                   </pre>
-                  <PixelAccentStrip height={8} />
+                  <PixelAccentStrip height={8} animated />
                 </div>
               </div>
             }
@@ -1317,10 +1429,11 @@ export default function App() {
           {/* 404 Not Found */}
           <Route path="*" element={<NotFoundView />} />
         </Routes>
+        </div>
       </main>
 
       {/* Editorial Footer */}
-      <footer className="mt-10 border-t border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0B1120]">
+      <footer className="relative z-10 mt-10 border-t border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0B1120]">
         <div className="max-w-[1200px] mx-auto px-5 sm:px-6 py-10 grid grid-cols-1 md:grid-cols-12 gap-8">
           {/* Brand Column */}
           <div className="md:col-span-5 space-y-3">
@@ -1477,7 +1590,7 @@ export default function App() {
             <span>Local-first MV3 engine · Private owner-scoped cloud sync</span>
           </div>
         </div>
-        <PixelAccentStrip height={8} />
+        <PixelAccentStrip height={8} animated />
       </footer>
 
       <AuthGateModal />

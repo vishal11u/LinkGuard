@@ -6,7 +6,7 @@ import {
   signOut,
 } from 'firebase/auth';
 import { auth, googleProvider } from '../firebase/config';
-import { getOptionalApiBase } from '../engine/aiClient';
+import { getApiCredentialsMode, getOptionalApiBase } from '../engine/aiClient';
 import {
   QUOTA_UPDATED_EVENT,
   QuotaActionKind,
@@ -115,7 +115,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       const res = await fetch(`${base}/api/quota/status`, {
         method: 'GET',
         headers,
-        credentials: 'same-origin',
+        credentials: getApiCredentialsMode(base),
         cache: 'no-store',
       });
       if (!res.ok) return readGuestUsageCache();
@@ -199,7 +199,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           const res = await fetch(`${base}/api/quota/consume`, {
             method: 'POST',
             headers,
-            credentials: 'same-origin',
+            credentials: getApiCredentialsMode(base),
             body: JSON.stringify({ action: kind }),
           });
           const data = await res.json().catch(() => ({}));

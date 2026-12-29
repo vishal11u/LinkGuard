@@ -28,7 +28,7 @@ export function AuthGateModal() {
         if (e.target === e.currentTarget && !signingIn) closeLoginModal();
       }}
     >
-      <div className="w-full max-w-md border border-slate-950 dark:border-slate-500 bg-white dark:bg-[#0F172A] shadow-[8px_8px_0px_#0EA5E9] lg-enter overflow-hidden">
+      <div className="lg-pop w-full max-w-md border border-slate-950 dark:border-slate-500 bg-white dark:bg-[#0F172A] shadow-[8px_8px_0px_#0EA5E9] overflow-hidden">
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-gradient-to-r from-sky-50/80 via-white to-indigo-50/80 dark:from-slate-900 dark:via-[#0F172A] dark:to-indigo-950/40">
           <div className="inline-flex items-center gap-2 font-bold text-slate-950 dark:text-white">
             <PixelShieldMark size={20} />
@@ -38,7 +38,7 @@ export function AuthGateModal() {
             type="button"
             onClick={closeLoginModal}
             aria-label="Close sign-in dialog"
-            className="p-1 text-slate-500 hover:text-slate-950 dark:hover:text-white cursor-pointer"
+            className="lg-pressable p-1 text-slate-500 hover:text-slate-950 dark:hover:text-white cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -91,7 +91,7 @@ export function AuthGateModal() {
               type="button"
               disabled={signingIn}
               onClick={signInWithGoogle}
-              className="w-full inline-flex items-center justify-center gap-2.5 bg-slate-950 dark:bg-sky-500 hover:bg-indigo-600 dark:hover:bg-sky-400 disabled:opacity-60 text-white dark:text-slate-950 font-mono text-xs font-bold uppercase tracking-wide py-3 px-4 transition-colors cursor-pointer"
+              className="lg-pressable lg-btn-shine w-full inline-flex items-center justify-center gap-2.5 bg-slate-950 dark:bg-sky-500 hover:bg-indigo-600 dark:hover:bg-sky-400 disabled:opacity-60 text-white dark:text-slate-950 font-mono text-xs font-bold uppercase tracking-wide py-3 px-4 cursor-pointer"
             >
               {signingIn ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -110,7 +110,7 @@ export function AuthGateModal() {
               <button
                 type="button"
                 onClick={closeLoginModal}
-                className="w-full border border-slate-300 dark:border-slate-700 py-2 font-mono text-[11px] font-bold uppercase text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer transition-colors"
+                className="lg-pressable w-full border border-slate-300 dark:border-slate-700 py-2 font-mono text-[11px] font-bold uppercase text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
               >
                 Keep exploring as guest
               </button>
@@ -118,7 +118,7 @@ export function AuthGateModal() {
           </div>
         </div>
 
-        <PixelAccentStrip height={8} />
+        <PixelAccentStrip height={8} animated />
       </div>
     </div>
   );

@@ -17,7 +17,7 @@ import {
 import { AiChatTurn, AiSiteBrief } from '../types/ai';
 import { evaluateRisk } from '../engine/riskEngine';
 import { getSettings, saveSettings, scanWithVirusTotal } from '../engine/storage';
-import { requestAiSiteBrief, streamAiAdvisorAnswer } from '../engine/aiClient';
+import { getOptionalApiBase, requestAiSiteBrief, streamAiAdvisorAnswer } from '../engine/aiClient';
 import { QuotaActionKind } from '../engine/deviceId';
 import {
   LINKGUARD_SHORTCUTS,
@@ -637,7 +637,10 @@ export function PopupApp({
                 <span className="font-mono text-[10px] uppercase text-slate-500 dark:text-slate-400">
                   Root
                 </span>
-                <span className={`border px-1 py-[1px] font-mono text-[9px] font-bold uppercase leading-none ${mood.pill}`}>
+                <span
+                  key={mood.label}
+                  className={`lg-pop border px-1 py-[1px] font-mono text-[9px] font-bold uppercase leading-none ${mood.pill}`}
+                >
                   {mood.label}
                 </span>
               </div>
@@ -735,7 +738,10 @@ export function PopupApp({
       </header>
 
       {/* 2. Body Area */}
-      <div className="flex-1 overflow-y-auto lg-scroll max-h-[348px] bg-white dark:bg-[#0F172A]">
+      <div
+        key={loading ? 'loading' : activeTab}
+        className="flex-1 overflow-y-auto lg-scroll max-h-[348px] bg-white dark:bg-[#0F172A] lg-enter"
+      >
         {loading ? (
           <div className="flex flex-col items-center justify-center py-16 px-4 gap-2">
             <Loader2 className="w-5 h-5 text-sky-500 animate-spin" />
@@ -767,13 +773,19 @@ export function PopupApp({
                 </button>
               </div>
 
+              {getOptionalApiBase() === null && (
+                <div className="border border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-950/35 px-2.5 py-2 text-[11px] text-amber-900 dark:text-amber-200 leading-snug">
+                  Core URL, DOM, and download protection runs fully offline. Connect a LinkGuard web server (<code className="font-mono font-bold">VITE_API_BASE_URL</code>) or open the web workbench to use AI explanations.
+                </div>
+              )}
+
               {aiError && (
                 <p className="text-[11px] text-rose-700 dark:text-rose-300 font-medium leading-snug">
                   {aiError}
                 </p>
               )}
 
-              {!aiBrief && !aiBriefLoading && !aiError && (
+              {!aiBrief && !aiBriefLoading && !aiError && getOptionalApiBase() !== null && (
                 <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
                   Get a plain-English verdict, brand-impersonation check, and exact next step for{' '}
                   <span className="font-mono font-semibold">{assessment?.rootDomain ?? 'this site'}</span>.
@@ -1107,7 +1119,7 @@ export function PopupApp({
           type="button"
           onClick={handleRunAiBrief}
           disabled={!assessment || aiBriefLoading}
-          className="inline-flex items-center justify-center gap-1 bg-indigo-600 py-2.5 px-1.5 font-mono text-[10px] font-bold uppercase text-white hover:bg-indigo-500 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
+          className="lg-btn-shine inline-flex items-center justify-center gap-1 bg-indigo-600 py-2.5 px-1.5 font-mono text-[10px] font-bold uppercase text-white hover:bg-indigo-500 active:scale-[0.97] disabled:opacity-50 transition-all cursor-pointer whitespace-nowrap"
         >
           {aiBriefLoading ? (
             <Loader2 className="w-3 h-3 animate-spin" />
@@ -1122,7 +1134,7 @@ export function PopupApp({
           onClick={handleDeepScan}
           disabled={!assessment || deepScanning}
           title={`Deep Scan (${formatShortcutKeys(LINKGUARD_SHORTCUTS[1])})`}
-          className="border-l border-slate-950 dark:border-slate-700 inline-flex items-center justify-center gap-1 bg-slate-950 dark:bg-sky-500 py-2.5 px-1.5 font-mono text-[10px] font-bold uppercase text-white dark:text-slate-950 hover:bg-sky-600 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
+          className="lg-btn-shine border-l border-slate-950 dark:border-slate-700 inline-flex items-center justify-center gap-1 bg-slate-950 dark:bg-sky-500 py-2.5 px-1.5 font-mono text-[10px] font-bold uppercase text-white dark:text-slate-950 hover:bg-sky-600 dark:hover:bg-sky-400 active:scale-[0.97] disabled:opacity-50 transition-all cursor-pointer whitespace-nowrap"
         >
           {deepScanning && <Loader2 className="w-3 h-3 animate-spin" />}
           Deep Scan
@@ -1132,7 +1144,7 @@ export function PopupApp({
           type="button"
           onClick={handleTrust}
           disabled={!assessment}
-          className="border-l border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B1120] py-2.5 px-1.5 font-mono text-[10px] font-bold uppercase text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500 hover:text-slate-950 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
+          className="border-l border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B1120] py-2.5 px-1.5 font-mono text-[10px] font-bold uppercase text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500 hover:text-slate-950 active:scale-[0.97] disabled:opacity-50 transition-all cursor-pointer whitespace-nowrap"
         >
           Trust
         </button>
@@ -1141,14 +1153,14 @@ export function PopupApp({
           type="button"
           onClick={handleBlock}
           disabled={!assessment}
-          className="border-l border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B1120] py-2.5 px-1.5 font-mono text-[10px] font-bold uppercase text-rose-600 dark:text-rose-300 hover:bg-rose-500 hover:text-white disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
+          className="border-l border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B1120] py-2.5 px-1.5 font-mono text-[10px] font-bold uppercase text-rose-600 dark:text-rose-300 hover:bg-rose-500 hover:text-white active:scale-[0.97] disabled:opacity-50 transition-all cursor-pointer whitespace-nowrap"
         >
           Block
         </button>
       </footer>
 
       {/* 4. Fresh 2027 Pixel Checkerboard Strip */}
-      <PixelAccentStrip height={8} />
+      <PixelAccentStrip height={8} animated={deepScanning || aiBriefLoading} />
     </div>
   );
 }

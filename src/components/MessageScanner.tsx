@@ -72,7 +72,14 @@ export function MessageScanner({ onBeforeScan, onScanComplete }: MessageScannerP
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
       {/* Input Column */}
-      <div className="lg:col-span-7 border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] shadow-[5px_5px_0px_#6366F1] flex flex-col">
+      <div
+        onPointerMove={(e) => {
+          const rect = e.currentTarget.getBoundingClientRect();
+          e.currentTarget.style.setProperty('--mx', `${(((e.clientX - rect.left) / rect.width) * 100).toFixed(1)}%`);
+          e.currentTarget.style.setProperty('--my', `${(((e.clientY - rect.top) / rect.height) * 100).toFixed(1)}%`);
+        }}
+        className="lg-spotlight lg:col-span-7 border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] shadow-[5px_5px_0px_#6366F1] flex flex-col"
+      >
         <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-slate-200 dark:border-slate-800">
           <div className="inline-flex items-center gap-2 font-mono text-xs font-bold uppercase text-indigo-700 dark:text-indigo-300">
             <Sparkles className="w-4 h-4" />
@@ -85,20 +92,27 @@ export function MessageScanner({ onBeforeScan, onScanComplete }: MessageScannerP
 
         <div className="p-5 space-y-4">
           <div className="flex flex-wrap gap-2">
-            {SAMPLE_MESSAGES.map((sample) => (
-              <button
-                key={sample.label}
-                type="button"
-                onClick={() => {
-                  setMessage(sample.text);
-                  setResult(null);
-                  setError(null);
-                }}
-                className="border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 hover:border-indigo-500 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 px-2.5 py-1.5 font-mono text-[11px] font-semibold cursor-pointer transition-colors"
-              >
-                {sample.label}
-              </button>
-            ))}
+            {SAMPLE_MESSAGES.map((sample) => {
+              const isSelected = message === sample.text;
+              return (
+                <button
+                  key={sample.label}
+                  type="button"
+                  onClick={() => {
+                    setMessage(sample.text);
+                    setResult(null);
+                    setError(null);
+                  }}
+                  className={`lg-pressable border px-2.5 py-1.5 font-mono text-[11px] font-semibold cursor-pointer ${
+                    isSelected
+                      ? 'border-indigo-600 bg-indigo-50 text-indigo-800 dark:border-indigo-400 dark:bg-indigo-950/50 dark:text-indigo-200 shadow-[2px_2px_0px_#6366F1]'
+                      : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 hover:border-indigo-500 hover:bg-indigo-50 dark:hover:bg-indigo-950/40'
+                  }`}
+                >
+                  {sample.label}
+                </button>
+              );
+            })}
           </div>
 
           <textarea
@@ -117,7 +131,7 @@ export function MessageScanner({ onBeforeScan, onScanComplete }: MessageScannerP
               type="button"
               onClick={() => runScan()}
               disabled={loading || message.trim().length < 6}
-              className="inline-flex items-center gap-2 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white px-5 py-2.5 font-mono text-xs font-bold uppercase tracking-wide cursor-pointer transition-colors"
+              className="lg-pressable lg-btn-shine inline-flex items-center gap-2 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white px-5 py-2.5 font-mono text-xs font-bold uppercase tracking-wide cursor-pointer"
             >
               {loading ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
@@ -170,6 +184,18 @@ export function MessageScanner({ onBeforeScan, onScanComplete }: MessageScannerP
                   <span className="font-mono text-[9px] font-bold uppercase text-slate-500 mt-1">
                     Scam Score
                   </span>
+                  <div className="mt-1 h-1.5 w-[68px] bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      className={`h-full transition-[width] duration-500 ease-out ${
+                        result.verdict === 'likely_scam'
+                          ? 'bg-rose-500'
+                          : result.verdict === 'suspicious'
+                          ? 'bg-amber-400'
+                          : 'bg-emerald-500'
+                      }`}
+                      style={{ width: `${Math.max(4, Math.min(100, result.riskScore))}%` }}
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -227,7 +253,7 @@ export function MessageScanner({ onBeforeScan, onScanComplete }: MessageScannerP
             </div>
           )
         )}
-        <PixelAccentStrip height={8} />
+        <PixelAccentStrip height={8} animated={loading} />
       </div>
     </div>
   );

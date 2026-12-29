@@ -30,8 +30,9 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Subtle fresh 2027 architectural dot grid backdrop */
+/* Subtle fresh 2027 architectural dot grid backdrop with gentle ambient drift */
 .lg-grid-bg {
+  position: relative;
   background-color: #f3f7fc;
   background-image:
     radial-gradient(circle at 10% 8%, rgba(14, 165, 233, 0.14), transparent 36%),
@@ -49,6 +50,32 @@
     radial-gradient(circle at 50% 95%, rgba(16, 185, 129, 0.12), transparent 42%),
     radial-gradient(rgba(148, 163, 184, 0.09) 1px, transparent 1px);
   background-size: 100% 100%, 100% 100%, 100% 100%, 24px 24px;
+}
+
+@keyframes lg-ambient-drift {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.7;
+  }
+  50% {
+    transform: translate3d(18px, -14px, 0) scale(1.06);
+    opacity: 1;
+  }
+}
+
+.lg-ambient-orb {
+  position: fixed;
+  pointer-events: none;
+  z-index: 0;
+  border-radius: 9999px;
+  filter: blur(80px);
+  will-change: transform, opacity;
+  animation: lg-ambient-drift 14s ease-in-out infinite;
+}
+
+.lg-ambient-orb-2 {
+  animation-delay: -7s;
+  animation-duration: 18s;
 }
 
 /* Smooth scan sweep animation for live AI & security checks */
@@ -88,7 +115,140 @@
 }
 
 .lg-enter {
-  animation: lg-enter 220ms cubic-bezier(0.16, 1, 0.3, 1);
+  animation: lg-enter 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes lg-page-enter {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.994);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.lg-page-enter {
+  animation: lg-page-enter 280ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes lg-pop {
+  0% {
+    transform: scale(0.94);
+  }
+  55% {
+    transform: scale(1.045);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.lg-pop {
+  animation: lg-pop 280ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes lg-strip-flow {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.lg-strip-animated {
+  width: 200%;
+  animation: lg-strip-flow 26s linear infinite;
+  will-change: transform;
+}
+
+.lg-stagger-1 { animation-delay: 25ms; }
+.lg-stagger-2 { animation-delay: 55ms; }
+.lg-stagger-3 { animation-delay: 85ms; }
+.lg-stagger-4 { animation-delay: 115ms; }
+.lg-stagger-5 { animation-delay: 145ms; }
+.lg-stagger-6 { animation-delay: 175ms; }
+
+/* Tactile pressable lift & snap for interactive controls */
+.lg-pressable {
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 150ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease, border-color 150ms ease;
+}
+
+.lg-pressable:hover:not(:disabled) {
+  transform: translateY(-2px);
+}
+
+.lg-pressable:active:not(:disabled) {
+  transform: translateY(1px) scale(0.985);
+}
+
+/* Pointer-tracking radial spotlight sheen */
+.lg-spotlight {
+  position: relative;
+  overflow: hidden;
+}
+
+.lg-spotlight::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 260ms ease;
+  background: radial-gradient(
+    420px circle at var(--mx, 50%) var(--my, 50%),
+    rgba(14, 165, 233, 0.11),
+    rgba(99, 102, 241, 0.05) 38%,
+    transparent 68%
+  );
+  z-index: 0;
+}
+
+.dark .lg-spotlight::before {
+  background: radial-gradient(
+    460px circle at var(--mx, 50%) var(--my, 50%),
+    rgba(56, 189, 248, 0.14),
+    rgba(99, 102, 241, 0.08) 40%,
+    transparent 70%
+  );
+}
+
+.lg-spotlight:hover::before {
+  opacity: 1;
+}
+
+.lg-spotlight > * {
+  position: relative;
+  z-index: 1;
+}
+
+/* Gloss diagonal light gleam for primary CTA buttons */
+.lg-btn-shine {
+  position: relative;
+  overflow: hidden;
+}
+
+.lg-btn-shine::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: -100%;
+  width: 65%;
+  height: 100%;
+  background: linear-gradient(
+    115deg,
+    transparent,
+    rgba(255, 255, 255, 0.28),
+    transparent
+  );
+  transition: transform 520ms cubic-bezier(0.16, 1, 0.3, 1);
+  pointer-events: none;
+}
+
+.lg-btn-shine:hover:not(:disabled)::after {
+  transform: translateX(340%);
 }
 
 /* Crisp custom scrollbars */
@@ -117,8 +277,14 @@
 @media (prefers-reduced-motion: reduce) {
   .lg-scan-sweep::after,
   .lg-enter,
+  .lg-page-enter,
+  .lg-pop,
+  .lg-ambient-orb,
+  .lg-strip-animated,
+  .lg-btn-shine::after,
   * {
     animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
 }

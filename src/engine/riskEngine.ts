@@ -174,6 +174,14 @@ export function validateDomainPattern(entry: string): DomainPatternValidation {
   }
 
   const labels = cleaned.split('.');
+  if (labels.some((l) => !l || l.startsWith('-') || l.endsWith('-'))) {
+    return {
+      valid: false,
+      normalized: '',
+      isWildcard,
+      error: 'Labels cannot start or end with a hyphen.',
+    };
+  }
   const hasLiteralChar = cleaned.replace(/[.*-]/g, '').length >= 2;
   if (!hasLiteralChar) {
     return {
