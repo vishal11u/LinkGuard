@@ -46,6 +46,7 @@ import {
   saveSettings,
   scanWithVirusTotal,
 } from './engine/storage';
+import { applyDocumentTheme, subscribeSystemTheme } from './engine/theme';
 import {
   clearRiskHeatmapData,
   getRiskHeatmapData,
@@ -232,12 +233,17 @@ export default function App() {
   useEffect(() => {
     getSettings().then((s) => {
       setSettings(s);
-      const isDark = s.theme === 'dark';
-      setDarkMode(isDark);
-      document.documentElement.classList.toggle('dark', isDark);
+      setDarkMode(applyDocumentTheme(s.theme));
     });
     getCustomScenarios().then(setCustomScenarios);
   }, []);
+
+  useEffect(() => {
+    if (settings.theme !== 'system') return;
+    return subscribeSystemTheme(() => {
+      setDarkMode(applyDocumentTheme('system'));
+    });
+  }, [settings.theme]);
 
   // Auto-open sign-in modal when launched from the Chrome extension popup
   const extensionPromptedRef = useRef(false);
@@ -284,9 +290,7 @@ export default function App() {
         };
         setSettings(mergedSettings);
         await saveSettings(mergedSettings);
-        const isDark = profile.theme === 'dark';
-        setDarkMode(isDark);
-        document.documentElement.classList.toggle('dark', isDark);
+        setDarkMode(applyDocumentTheme(profile.theme));
         setCloudTotalScans(profile.totalScans ?? 0);
 
         if (profile.activeFilters) {
@@ -426,9 +430,7 @@ export default function App() {
     const next = await saveSettings(partial);
     setSettings(next);
     if (partial.theme) {
-      const isDark = partial.theme === 'dark';
-      setDarkMode(isDark);
-      document.documentElement.classList.toggle('dark', isDark);
+      setDarkMode(applyDocumentTheme(partial.theme));
     }
     if (user) {
       try {

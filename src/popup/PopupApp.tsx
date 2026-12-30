@@ -4,9 +4,11 @@ import {
   ChevronDown,
   ChevronRight,
   Loader2,
+  Moon,
   Send,
   ShieldCheck,
   Sparkles,
+  Sun,
 } from 'lucide-react';
 import {
   CheckStatus,
@@ -19,6 +21,7 @@ import {
 import { AiChatTurn, AiSiteBrief } from '../types/ai';
 import { evaluateRisk, matchesDomainPattern, normalizeDomainEntry } from '../engine/riskEngine';
 import { getSettings, saveSettings, scanWithVirusTotal } from '../engine/storage';
+import { applyDocumentTheme, resolveIsDarkTheme, subscribeSystemTheme } from '../engine/theme';
 import {
   DEFAULT_CUSTOM_BRANDS,
   DEFAULT_CUSTOM_EXTENSIONS,
@@ -222,6 +225,44 @@ export function PopupApp({
   const [chatTurns, setChatTurns] = useState<AiChatTurn[]>([]);
   const [chatStreaming, setChatStreaming] = useState(false);
   const [extAccount, setExtAccount] = useState<ExtensionAccountProfile | null>(null);
+  const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() =>
+    resolveIsDarkTheme('system')
+  );
+
+  const effectiveDarkMode = isControlled
+    ? darkMode
+    : settings.theme === 'system'
+    ? systemPrefersDark
+    : settings.theme === 'dark';
+
+  // Keep standalone extension popup theme synced with saved setting & OS preference
+  useEffect(() => {
+    if (isControlled) return;
+    applyDocumentTheme(settings.theme);
+  }, [isControlled, settings.theme, systemPrefersDark]);
+
+  useEffect(() => {
+    if (isControlled) return;
+    return subscribeSystemTheme((prefersDark) => {
+      setSystemPrefersDark(prefersDark);
+    });
+  }, [isControlled]);
+
+  // Live-sync theme/settings changes written by the web app into chrome.storage.local
+  useEffect(() => {
+    if (isControlled) return;
+    if (typeof chrome === 'undefined' || !chrome.storage?.onChanged) return;
+    const listener = (changes: Record<string, { newValue?: unknown }>, area: string) => {
+      if (area === 'local' && changes.lg_settings?.newValue) {
+        const next = changes.lg_settings.newValue as Partial<LinkGuardSettings>;
+        if (next && typeof next === 'object') {
+          setSettings((prev) => ({ ...prev, ...next }));
+        }
+      }
+    };
+    chrome.storage.onChanged.addListener(listener);
+    return () => chrome.storage.onChanged.removeListener(listener);
+  }, [isControlled]);
 
   // Load rolling 7-day heatmap data initially
   useEffect(() => {
@@ -402,6 +443,10 @@ export function PopupApp({
       onPreviewSettingsChange(partial);
       return;
     }
+    if (partial.theme) {
+      setSettings((prev) => ({ ...prev, theme: partial.theme! }));
+      applyDocumentTheme(partial.theme);
+    }
     if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
       const res: any = await chrome.runtime.sendMessage({ type: 'LG_UPDATE_SETTINGS', settings: partial });
       if (res?.settings) setSettings(res.settings);
@@ -410,6 +455,12 @@ export function PopupApp({
     }
     const next = await saveSettings(partial);
     setSettings(next);
+  };
+
+  const handleTogglePopupTheme = () => {
+    const nextTheme = effectiveDarkMode ? 'light' : 'dark';
+    void handleUpdateSettings({ theme: nextTheme });
+    showNotice(nextTheme === 'dark' ? 'Dark theme enabled' : 'Light theme enabled');
   };
 
   const handleImportDefaultsClick = async () => {
@@ -776,6 +827,20 @@ export function PopupApp({
               >
                 {settings.enabled ? 'Live ON' : 'Paused'}
               </button>
+              <button
+                type="button"
+                onClick={handleTogglePopupTheme}
+                aria-label={effectiveDarkMode ? 'Switch to light theme' : 'Switch to dark theme'}
+                title={effectiveDarkMode ? 'Switch to light theme' : 'Switch to dark theme'}
+                className="group inline-flex items-center justify-center w-6 h-6 border border-slate-300 dark:border-sky-400/40 bg-white/90 dark:bg-slate-900/90 text-slate-700 dark:text-sky-300 hover:border-slate-950 hover:bg-slate-950 hover:text-white dark:hover:border-sky-300 dark:hover:bg-sky-400 dark:hover:text-slate-950 active:scale-[0.94] transition-all cursor-pointer shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
+              >
+                <span
+                  key={effectiveDarkMode ? 'sun' : 'moon'}
+                  className="inline-flex lg-pop transition-transform duration-200 group-hover:rotate-45"
+                >
+                  {effectiveDarkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+                </span>
+              </button>
             </div>
 
             <div className="space-y-0.5">
@@ -1108,7 +1173,7 @@ export function PopupApp({
               <RiskHeatmap
                 data={heatmapData}
                 liveScore={assessment?.score}
-                darkMode={darkMode}
+                darkMode={effectiveDarkMode}
                 filterRiskOnly={heatmapFilterRiskOnly}
                 onFilterChange={onHeatmapFilterChange}
               />
@@ -1272,7 +1337,7 @@ export function PopupApp({
               <RiskHeatmap
                 data={heatmapData}
                 liveScore={assessment.score}
-                darkMode={darkMode}
+                darkMode={effectiveDarkMode}
                 filterRiskOnly={heatmapFilterRiskOnly}
                 onFilterChange={onHeatmapFilterChange}
               />

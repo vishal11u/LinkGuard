@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Eye, EyeOff, Keyboard, Plus, Trash2 } from 'lucide-react';
+import { Eye, EyeOff, Keyboard, Monitor, Moon, Plus, Sun, Trash2 } from 'lucide-react';
 import { LinkGuardSettings, Sensitivity } from '../types/linkguard';
 import { validateDomainPattern } from '../engine/riskEngine';
 import { LINKGUARD_SHORTCUTS, formatShortcutKeys } from '../engine/shortcuts';
@@ -84,6 +84,46 @@ export function SettingsPanel({
           </button>
         </div>
       )}
+
+      {/* Appearance / Theme */}
+      <div className="px-3.5 py-3 space-y-2">
+        <div className="flex items-center justify-between">
+          <span className="font-mono text-[11px] font-bold uppercase tracking-wide text-slate-700 dark:text-slate-300">
+            Theme
+          </span>
+          <span className="font-mono text-[10px] font-semibold uppercase text-indigo-600 dark:text-sky-400">
+            {settings.theme}
+          </span>
+        </div>
+        <div className="grid grid-cols-3 border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-900 p-0.5 gap-0.5">
+          {(
+            [
+              { id: 'light', label: 'Light', icon: Sun },
+              { id: 'dark', label: 'Dark', icon: Moon },
+              { id: 'system', label: 'System', icon: Monitor },
+            ] as const
+          ).map((option) => {
+            const Icon = option.icon;
+            const active = settings.theme === option.id;
+            return (
+              <button
+                key={option.id}
+                type="button"
+                aria-pressed={active}
+                onClick={() => onUpdate({ theme: option.id })}
+                className={`inline-flex items-center justify-center gap-1 py-1.5 px-2 font-mono text-[10px] font-bold uppercase transition-colors cursor-pointer whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+                  active
+                    ? 'bg-slate-950 text-white dark:bg-sky-500 dark:text-slate-950'
+                    : 'text-slate-600 hover:text-slate-950 dark:text-slate-400 dark:hover:text-white'
+                }`}
+              >
+                <Icon className="w-3 h-3 shrink-0" />
+                <span>{option.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
 
       {/* Alert Sensitivity */}
       <div className="px-3.5 py-3 space-y-2">
