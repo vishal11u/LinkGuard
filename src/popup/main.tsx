@@ -1,9 +1,11 @@
 import { createRoot } from 'react-dom/client';
 import '../index.css';
+import { loadStoredApiBaseUrl } from '../engine/aiClient';
 import { getSettings } from '../engine/storage';
 import { applyDocumentTheme } from '../engine/theme';
 import { PopupApp } from './PopupApp';
 
+void loadStoredApiBaseUrl();
 void getSettings().then((s) => {
   applyDocumentTheme(s.theme);
 });
