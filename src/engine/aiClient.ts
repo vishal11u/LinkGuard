@@ -1,5 +1,10 @@
 import { auth } from '../firebase/config';
-import { AiMessageScanResult, AiSiteBrief } from '../types/ai';
+import {
+  AiMessageScanResult,
+  AiPromoScriptRequest,
+  AiPromoScriptResult,
+  AiSiteBrief,
+} from '../types/ai';
 import { RiskAssessment } from '../types/linkguard';
 import { buildDeviceHeaders, emitQuotaUpdated } from './deviceId';
 
@@ -140,6 +145,27 @@ export async function requestAiMessageScan(message: string): Promise<AiMessageSc
     throw new Error(data?.error || `Message scan failed (${res.status}).`);
   }
   return data as AiMessageScanResult;
+}
+
+export async function requestAiPromoScript(
+  params: AiPromoScriptRequest
+): Promise<AiPromoScriptResult> {
+  const base = getApiBase();
+  const headers = await buildAiHeaders();
+  const res = await fetch(`${base}/api/ai/video-script`, {
+    method: 'POST',
+    headers,
+    credentials: getApiCredentialsMode(base),
+    body: JSON.stringify(params),
+  });
+
+  syncQuotaHeader(res);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    handleQuotaError(res, data);
+    throw new Error(data?.error || `Script generator failed (${res.status}).`);
+  }
+  return data as AiPromoScriptResult;
 }
 
 export async function streamAiAdvisorAnswer(

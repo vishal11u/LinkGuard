@@ -1,4 +1,4 @@
-export type QuotaActionKind = 'url_scan' | 'deep_scan' | 'ai_brief' | 'ai_message' | 'ai_ask';
+export type QuotaActionKind = 'url_scan' | 'deep_scan' | 'ai_brief' | 'ai_message' | 'ai_ask' | 'ai_video_script';
 
 export interface DeviceIdentity {
   deviceId: string;

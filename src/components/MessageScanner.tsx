@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Loader2, Plus, ShieldAlert, ShieldCheck, Sparkles, X } from 'lucide-react';
+import { Clapperboard, Loader2, Plus, QrCode, ShieldAlert, ShieldCheck, Sparkles, X } from 'lucide-react';
 import { AiMessageScanResult } from '../types/ai';
+import { LinkGuardSettings, RiskAssessment } from '../types/linkguard';
 import { MessageTemplate } from '../data/defaults';
 import {
   getCustomMessageTemplates,
@@ -9,18 +10,29 @@ import {
 } from '../engine/customLibrary';
 import { requestAiMessageScan } from '../engine/aiClient';
 import { PixelAccentStrip, PixelScore } from './PixelAssets';
+import { QrCodeScanner } from './QrCodeScanner';
+import { PromoScriptGenerator } from './PromoScriptGenerator';
 
 interface MessageScannerProps {
+  settings?: LinkGuardSettings;
   onBeforeScan?: () => boolean | Promise<boolean>;
+  onBeforePromoScript?: () => boolean | Promise<boolean>;
   onScanComplete?: (message: string, result: AiMessageScanResult) => void;
+  onInspectUrl?: (url: string) => void;
+  onQrScanComplete?: (payload: string, assessment: RiskAssessment) => void;
   templatesVersion?: number;
 }
 
 export function MessageScanner({
+  settings,
   onBeforeScan,
+  onBeforePromoScript,
   onScanComplete,
+  onInspectUrl,
+  onQrScanComplete,
   templatesVersion = 0,
 }: MessageScannerProps = {}) {
+  const [scanMode, setScanMode] = useState<'message' | 'qr' | 'promo'>('message');
   const [templates, setTemplates] = useState<MessageTemplate[]>([]);
   const [message, setMessage] = useState('');
   const [templateLabel, setTemplateLabel] = useState('');
@@ -96,7 +108,72 @@ export function MessageScanner({
         };
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+    <div className="space-y-5">
+      {/* Mode Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex flex-wrap border border-slate-950 dark:border-slate-700 bg-white dark:bg-[#0F172A] shadow-[3px_3px_0px_#0F172A] dark:shadow-[3px_3px_0px_#6366F1]">
+          <button
+            type="button"
+            onClick={() => setScanMode('message')}
+            className={`inline-flex items-center gap-1.5 px-4 py-2 font-mono text-xs font-bold uppercase cursor-pointer transition-colors ${
+              scanMode === 'message'
+                ? 'bg-indigo-600 text-white'
+                : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            Message Inspector
+          </button>
+          <button
+            type="button"
+            onClick={() => setScanMode('qr')}
+            className={`inline-flex items-center gap-1.5 px-4 py-2 border-l border-slate-950 dark:border-slate-700 font-mono text-xs font-bold uppercase cursor-pointer transition-colors ${
+              scanMode === 'qr'
+                ? 'bg-indigo-600 text-white'
+                : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <QrCode className="w-3.5 h-3.5" />
+            QR Code Scanner
+          </button>
+          <button
+            type="button"
+            onClick={() => setScanMode('promo')}
+            className={`inline-flex items-center gap-1.5 px-4 py-2 border-l border-slate-950 dark:border-slate-700 font-mono text-xs font-bold uppercase cursor-pointer transition-colors ${
+              scanMode === 'promo'
+                ? 'bg-indigo-600 text-white'
+                : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Clapperboard className="w-3.5 h-3.5" />
+            Promo Scripts
+          </button>
+        </div>
+        <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+          {scanMode === 'qr'
+            ? 'Upload, paste, or scan a QR code to inspect hidden links'
+            : scanMode === 'promo'
+            ? 'AI 15s TikTok & Shorts hooks + free Google video guide'
+            : 'Paste suspicious SMS, WhatsApp text, email, or ClickFix prompts'}
+        </span>
+      </div>
+
+      {scanMode === 'promo' ? (
+        <PromoScriptGenerator onBeforeGenerate={onBeforePromoScript} />
+      ) : scanMode === 'qr' ? (
+        <QrCodeScanner
+          settings={settings}
+          onInspectUrl={onInspectUrl}
+          onQrScanComplete={onQrScanComplete}
+          onSendToAi={(payload) => {
+            setMessage(payload);
+            setResult(null);
+            setError(null);
+            setScanMode('message');
+          }}
+        />
+      ) : (
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
       {/* Input Column */}
       <div
         onPointerMove={(e) => {
@@ -347,6 +424,8 @@ export function MessageScanner({
         )}
         <PixelAccentStrip height={8} animated={loading} />
       </div>
+    </div>
+      )}
     </div>
   );
 }

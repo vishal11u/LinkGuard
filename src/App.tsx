@@ -16,13 +16,10 @@ import {
   Globe,
   Keyboard,
   Lock,
-  LogOut,
-  Moon,
   MousePointerClick,
   Plus,
   Search,
   Sparkles,
-  Sun,
   X,
 } from 'lucide-react';
 import {
@@ -72,6 +69,7 @@ import {
 } from './data/defaults';
 import { EXTENSION_FILE_TREE, TestScenario } from './data/scenarios';
 import { PixelAccentStrip, PixelScore, PixelShieldMark } from './components/PixelAssets';
+import { Navbar } from './components/Navbar';
 import { PopupApp } from './popup/PopupApp';
 import { WarningView } from './warning/WarningView';
 import { MessageScanner } from './components/MessageScanner';
@@ -1059,127 +1057,17 @@ export default function App() {
         className="lg-ambient-orb lg-ambient-orb-2 top-[34%] -right-28 h-[420px] w-[420px] bg-indigo-400/20 dark:bg-indigo-500/18"
       />
 
-      {/* Top Bar: 3-Zone Contract */}
-      <header className="sticky top-0 z-30 bg-white/85 dark:bg-[#0B1120]/85 backdrop-blur-md border-b border-slate-950/15 dark:border-white/15 transition-colors duration-200">
-        <div className="max-w-[1200px] mx-auto px-6 h-16 flex items-center justify-between gap-8">
-          <Link
-            to="/"
-            className="inline-flex items-center gap-2 text-lg font-extrabold tracking-tight text-slate-950 dark:text-white whitespace-nowrap shrink-0"
-          >
-            <PixelShieldMark size={22} />
-            LinkGuard
-          </Link>
-
-          <nav className="hidden md:flex items-center gap-6 text-sm font-semibold text-slate-600 dark:text-slate-400">
-            {(
-              [
-                { to: '/', label: 'Live Popup', end: true },
-                { to: '/scam-check', label: 'Scam Check', end: false },
-                {
-                  to: '/rules',
-                  label:
-                    settings.blockList.length + settings.allowList.length > 0
-                      ? `Rules (${settings.blockList.length + settings.allowList.length})`
-                      : 'Rules',
-                  end: false,
-                },
-                { to: '/history', label: user ? `History (${cloudScanHistory.length})` : 'History', end: false },
-                { to: '/warning', label: 'Warning', end: false },
-              ] as const
-            ).map((item) => (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                end={item.end}
-                className={({ isActive }) =>
-                  `py-1 whitespace-nowrap shrink-0 border-b-2 transition-colors ${
-                    isActive
-                      ? 'border-indigo-600 text-slate-950 dark:text-white dark:border-sky-400'
-                      : 'border-transparent hover:text-slate-950 dark:hover:text-white'
-                  }`
-                }
-              >
-                {item.label}
-              </NavLink>
-            ))}
-          </nav>
-
-          <div className="flex items-center gap-2 shrink-0">
-            {user ? (
-              <button
-                type="button"
-                onClick={signOutUser}
-                title={`Signed in as ${user.email}`}
-                className="inline-flex items-center gap-1.5 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-2 font-mono text-[11px] font-bold uppercase text-slate-800 dark:text-slate-100 hover:border-rose-500 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                {user.photoURL ? (
-                  <img
-                    src={user.photoURL}
-                    alt=""
-                    className="w-4 h-4 rounded-none object-cover"
-                    referrerPolicy="no-referrer"
-                  />
-                ) : null}
-                <span className="hidden sm:inline max-w-[100px] truncate">
-                  {user.displayName?.split(' ')[0] || 'Account'}
-                </span>
-                <LogOut className="w-3.5 h-3.5" />
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => openLoginModal()}
-                className="lg-pressable lg-btn-shine inline-flex items-center gap-1.5 border border-indigo-600 bg-indigo-600 hover:bg-indigo-500 px-3 py-2 font-mono text-[11px] font-bold uppercase text-white whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                Sign In
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={toggleTheme}
-              aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
-              className="lg-pressable inline-flex items-center gap-1.5 border border-slate-950 dark:border-slate-600 bg-slate-950 dark:bg-sky-500 px-3 py-2 font-mono text-[11px] font-bold uppercase text-white dark:text-slate-950 hover:bg-indigo-600 dark:hover:bg-sky-400 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <span
-                key={darkMode ? 'sun' : 'moon'}
-                className="inline-flex lg-pop"
-              >
-                {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-              </span>
-              <span className="hidden sm:inline">{darkMode ? 'Light' : 'Dark'}</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Mobile nav */}
-        <div className="md:hidden grid grid-cols-5 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0B1120]">
-          {(
-            [
-              { to: '/', label: 'Popup', end: true },
-              { to: '/scam-check', label: 'AI', end: false },
-              { to: '/rules', label: 'Rules', end: false },
-              { to: '/history', label: 'Logs', end: false },
-              { to: '/warning', label: 'Alert', end: false },
-            ] as const
-          ).map((item) => (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              end={item.end}
-              className={({ isActive }) =>
-                `py-2.5 text-center font-mono text-[10px] font-bold uppercase ${
-                  isActive
-                    ? 'bg-indigo-600 text-white'
-                    : 'text-slate-600 dark:text-slate-400'
-                }`
-              }
-            >
-              {item.label}
-            </NavLink>
-          ))}
-        </div>
-      </header>
+      {/* Modern Responsive Top Navbar */}
+      <Navbar
+        protectionEnabled={settings.enabled}
+        darkMode={darkMode}
+        rulesCount={settings.blockList.length + settings.allowList.length}
+        historyCount={cloudScanHistory.length}
+        user={user}
+        onToggleTheme={toggleTheme}
+        onSignIn={() => openLoginModal()}
+        onSignOut={signOutUser}
+      />
 
       <main className="relative z-10 flex-1 max-w-[1200px] w-full mx-auto px-5 sm:px-6 py-7 space-y-6">
         {/* Fresh 2027 Hero Banner (shown on interactive workbench routes) */}
@@ -1638,9 +1526,52 @@ export default function App() {
             path="/scam-check"
             element={
               <MessageScanner
+                settings={settings}
                 templatesVersion={templatesVersion}
                 onBeforeScan={() => requireQuota('run unlimited AI message checks', 'ai_message')}
+                onBeforePromoScript={() =>
+                  requireQuota('generate unlimited AI promo scripts', 'ai_video_script')
+                }
                 onScanComplete={handleMessageScanSaved}
+                onInspectUrl={(url) => {
+                  navigate('/');
+                  void handleCustomUrlAnalyze(url);
+                }}
+                onQrScanComplete={(payload, qrAssessment) => {
+                  const topSig = qrAssessment.signals[0];
+                  const topCategory: NewScanHistoryInput['topCategory'] =
+                    qrAssessment.score < 30
+                      ? 'SAFE'
+                      : topSig?.layer === 3
+                      ? 'FILE'
+                      : topSig?.layer === 2
+                      ? 'DOM'
+                      : 'URL';
+                  void persistScan({
+                    url: qrAssessment.url.slice(0, 600),
+                    rootDomain: qrAssessment.rootDomain,
+                    decodedHostname: qrAssessment.domainInfo.decodedHostname,
+                    score: qrAssessment.score,
+                    level: qrAssessment.level,
+                    topCategory,
+                    source: 'url',
+                    summary: `QR scan: ${qrAssessment.signals[0]?.title ?? 'No phishing or lookalike risks detected.'}`.slice(0, 400),
+                    signalTitles: qrAssessment.signals.slice(0, 10).map((s) => s.title),
+                  });
+                  void persistLog({
+                    type: 'qr_scan',
+                    title: `QR scanned: ${qrAssessment.rootDomain}`,
+                    detail: `Risk score ${qrAssessment.score}/100 (${qrAssessment.level}).`,
+                    severity:
+                      qrAssessment.level === 'high'
+                        ? 'high'
+                        : qrAssessment.level === 'caution'
+                        ? 'warn'
+                        : 'info',
+                    domain: qrAssessment.rootDomain,
+                    evidence: payload.slice(0, 280),
+                  });
+                }}
               />
             }
           />

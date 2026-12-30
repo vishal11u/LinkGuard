@@ -16,7 +16,7 @@ import {
 
 export const FREE_USAGE_LIMIT = 5;
 const GUEST_USAGE_KEY = 'lg_guest_usage_count_v1';
-const AI_ACTIONS = new Set<QuotaActionKind>(['ai_brief', 'ai_message', 'ai_ask']);
+const AI_ACTIONS = new Set<QuotaActionKind>(['ai_brief', 'ai_message', 'ai_ask', 'ai_video_script']);
 
 function readGuestUsageCache(): number {
   try {

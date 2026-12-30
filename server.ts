@@ -24,7 +24,14 @@ const GUEST_SECRET_PATH = path.join(QUOTA_STORE_DIR, 'guest-secret');
 const MAX_QUOTA_KEYS = 10_000;
 const DEVICE_ID_RE = /^[A-Za-z0-9_-]{16,128}$/;
 const DEVICE_FP_RE = /^[a-f0-9]{32,128}$/i;
-const ALLOWED_QUOTA_ACTIONS = new Set(['url_scan', 'deep_scan', 'ai_brief', 'ai_message', 'ai_ask']);
+const ALLOWED_QUOTA_ACTIONS = new Set([
+  'url_scan',
+  'deep_scan',
+  'ai_brief',
+  'ai_message',
+  'ai_ask',
+  'ai_video_script',
+]);
 
 export function loadOrCreateGuestSecret(secretPath = GUEST_SECRET_PATH): string {
   const envSecret = process.env.GUEST_QUOTA_SECRET?.trim();
@@ -767,6 +774,133 @@ export function createApiApp(options?: {
               'redFlags',
               'safeNextStep',
             ],
+          },
+        },
+      });
+
+      const rawText = interaction.output_text?.trim();
+      if (!rawText) {
+        res.status(502).json({ error: 'Empty response from AI model.' });
+        return;
+      }
+
+      const parsed = JSON.parse(rawText);
+      commitGuestQuota(res);
+      res.json(parsed);
+    } catch (err) {
+      const { status, message: errMsg } = extractErrorMessage(err);
+      res.status(status).json({ error: errMsg });
+    }
+  });
+
+  // 2b. AI 15-Second Promo Video Script Generator (TikTok & YouTube Shorts, Structured JSON)
+  app.post('/api/ai/video-script', aiGuardMiddleware, async (req: Request, res: Response) => {
+    if (!checkAiConfigured()) {
+      res.status(503).json({ error: 'Gemini AI is not configured. Check Settings > Secrets.' });
+      return;
+    }
+
+    const platformRaw = clampString(req.body?.platform, 24);
+    const toneRaw = clampString(req.body?.tone, 24);
+    const focusRaw = clampString(req.body?.focus, 32);
+    const audience = clampString(req.body?.audience, 120);
+
+    const platformLabel =
+      platformRaw === 'tiktok'
+        ? 'TikTok (9:16 vertical, fast scroll-stopper)'
+        : platformRaw === 'youtube_shorts'
+        ? 'YouTube Shorts (9:16 vertical, punchy clarity)'
+        : platformRaw === 'instagram_reels'
+        ? 'Instagram Reels (9:16 vertical, crisp visual pacing)'
+        : 'TikTok & YouTube Shorts (9:16 vertical)';
+
+    const toneLabel =
+      toneRaw === 'story'
+        ? 'Relatable everyday story'
+        : toneRaw === 'warning'
+        ? 'Urgent scam-warning alert'
+        : toneRaw === 'builder'
+        ? 'Authentic indie builder sharing what they built'
+        : 'Punchy, fast-paced viral hook';
+
+    const focusLabel =
+      focusRaw === 'qr_plus_layers'
+        ? 'QR Code Quishing Scanner with glowing radar + LinkGuard 3-layer protection'
+        : focusRaw === 'custom_rules'
+        ? 'Clean empty-start control (custom rules or 1-click Import Defaults) + LinkGuard 3-layer protection'
+        : 'LinkGuard 3-layer protection: Layer 1 URL & lookalike/domain-age checks, Layer 2 DOM phishing form & clickjack defense, Layer 3 runtime download, clipboard & push-spam alerts';
+
+    try {
+      const prompt = [
+        'Write a crisp, high-retention 15-second promo video kit for LinkGuard (a Manifest V3 Chrome extension + web workbench at https://link-guard-ten.vercel.app/).',
+        `Target platform: ${platformLabel}`,
+        `Tone/style: ${toneLabel}`,
+        `Main angle: ${focusLabel}`,
+        audience ? `Target viewer: ${audience}` : 'Target viewer: everyday internet users who want simple scam protection',
+        '',
+        'Real LinkGuard features you may accurately reference (do not invent fake stats or unbuilt features):',
+        '- Layer 1 (URL & Domain): Detects Punycode/Unicode lookalike domains, @ URL tricks, subdomain spoofing, brand typosquatting, and newly registered domains via RDAP.',
+        '- Layer 2 (Live Page DOM): Flags cross-domain credential/OTP/card forms, brand/title mismatches, scareware text, and neutralizes invisible clickjacking overlays.',
+        '- Layer 3 (Runtime Defense): Warns on double-extension downloads (like .pdf.exe), silent clipboard hijacks (wallet swaps & ClickFix shell commands), and push notification spam.',
+        '- Bonus tools: Local QR Code Scanner (never auto-opens decoded URLs), optional AI Scam Message Checker, quick Whitelist/Block button in the popup, and empty-start custom rules with Import Defaults.',
+        '',
+        'Keep the full voiceover under 42 words total so it fits comfortably inside 15 seconds when read aloud.',
+        'Provide 3 distinct scroll-stopping opening hooks, exactly 4 timed storyboard beats covering 0-3s, 3-7s, 7-11s, and 11-15s (each with a copy-pasteable AI video generation prompt suitable for Google Vids / Veo / Flow), a ready-to-post caption, 5 concise hashtags, and a short CTA line.',
+      ].join('\n');
+
+      const interaction = await aiClient.interactions.create({
+        model: MODEL,
+        system_instruction:
+          'You are an expert short-form video scriptwriter specializing in crisp 15-second TikTok and YouTube Shorts product demos. Use simple, everyday English with zero jargon, high curiosity hooks, and visual prompts ready for AI video tools like Google Vids and Veo.',
+        input: prompt,
+        store: false,
+        generation_config: { thinking_level: 'low' },
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              title: { type: 'string', description: 'Short catchy concept title (4-8 words).' },
+              durationSec: { type: 'integer', description: 'Always 15.' },
+              hooks: {
+                type: 'array',
+                description: 'Exactly 3 scroll-stopping 15-second video hooks.',
+                items: {
+                  type: 'object',
+                  properties: {
+                    title: { type: 'string', description: 'Hook angle label (2-4 words).' },
+                    hookLine: { type: 'string', description: 'Exact first spoken line (under 14 words).' },
+                    whyItWorks: { type: 'string', description: 'One short sentence explaining why viewers stop scrolling.' },
+                    platform: { type: 'string', description: 'Best platform fit, e.g. TikTok or YouTube Shorts.' },
+                  },
+                  required: ['title', 'hookLine', 'whyItWorks', 'platform'],
+                },
+              },
+              beats: {
+                type: 'array',
+                description: 'Exactly 4 storyboard beats spanning 0-3s, 3-7s, 7-11s, and 11-15s.',
+                items: {
+                  type: 'object',
+                  properties: {
+                    timeRange: { type: 'string', description: 'e.g. 0-3s' },
+                    layerLabel: { type: 'string', description: 'e.g. Hook, Layer 1 · URL, Layer 2 · Page, Layer 3 · Runtime + CTA' },
+                    voiceover: { type: 'string', description: 'Short spoken line for this beat.' },
+                    onScreenText: { type: 'string', description: 'Bold 2-6 word caption overlay.' },
+                    videoPrompt: { type: 'string', description: 'Detailed visual prompt ready for Google Vids / Veo / Flow.' },
+                  },
+                  required: ['timeRange', 'layerLabel', 'voiceover', 'onScreenText', 'videoPrompt'],
+                },
+              },
+              caption: { type: 'string', description: 'Ready-to-post short caption including https://link-guard-ten.vercel.app/' },
+              hashtags: {
+                type: 'array',
+                items: { type: 'string' },
+                description: 'Exactly 5 relevant hashtags including #.',
+              },
+              ctaLine: { type: 'string', description: 'Short closing call-to-action line.' },
+            },
+            required: ['title', 'durationSec', 'hooks', 'beats', 'caption', 'hashtags', 'ctaLine'],
           },
         },
       });

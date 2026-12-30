@@ -1,6 +1,6 @@
 {
   "name": "LinkGuard",
   "description": "Real-time Manifest V3 Chrome Extension protecting users from phishing, homograph lookalike domains, piracy traps, malvertising, and delayed browser attacks.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["camera"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
