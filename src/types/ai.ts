@@ -60,3 +60,36 @@ export interface AiPromoScriptResult {
   hashtags: string[];
   ctaLine: string;
 }
+
+export type AiKeyValidationStatus =
+  | 'active'
+  | 'missing'
+  | 'account_disabled'
+  | 'auth_failed'
+  | 'invalid_key'
+  | 'rate_limited'
+  | 'error';
+
+export interface AiKeyRateLimitInfo {
+  limitRequests?: string;
+  remainingRequests?: string;
+  resetRequests?: string;
+  limitTokens?: string;
+  remainingTokens?: string;
+  resetTokens?: string;
+  retryAfter?: string;
+}
+
+export interface AiKeyStatusResult {
+  configured: boolean;
+  ok: boolean;
+  status: AiKeyValidationStatus;
+  httpStatus: number;
+  model: string;
+  latencyMs: number | null;
+  checkedAt: number;
+  message: string;
+  rateLimit: AiKeyRateLimitInfo | null;
+  billingNote: string;
+  usageConsoleUrl: string;
+}

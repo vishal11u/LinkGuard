@@ -19,6 +19,7 @@ import {
   DEFAULT_RECOMMENDED_SETTINGS,
 } from '../data/defaults';
 import { handleSpotlightMove } from '../utils/spotlight';
+import { ApiKeyHealthCard } from './ApiKeyHealthCard';
 import { PixelAccentStrip } from './PixelAssets';
 
 interface CustomSettingsPanelProps {
@@ -275,6 +276,9 @@ export function CustomSettingsPanel({
           {statusMsg}
         </div>
       )}
+
+      {/* Gemini API Key Validation & Rate Limits */}
+      <ApiKeyHealthCard />
 
       {/* Core Settings + Thresholds */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">

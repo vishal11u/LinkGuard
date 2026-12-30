@@ -3,6 +3,7 @@ import { Eye, EyeOff, Keyboard, Monitor, Moon, Plus, Sun, Trash2 } from 'lucide-
 import { LinkGuardSettings, Sensitivity } from '../types/linkguard';
 import { validateDomainPattern } from '../engine/riskEngine';
 import { LINKGUARD_SHORTCUTS, formatShortcutKeys } from '../engine/shortcuts';
+import { ApiKeyHealthCard } from '../components/ApiKeyHealthCard';
 
 const MAX_RULES_PER_LIST = 50;
 
@@ -373,6 +374,9 @@ export function SettingsPanel({
           </button>
         </div>
       </div>
+
+      {/* Gemini API Key Quick Validation */}
+      <ApiKeyHealthCard compact />
 
       {/* Keyboard Shortcuts */}
       <div className="px-3.5 py-3 space-y-2">

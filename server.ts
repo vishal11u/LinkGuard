@@ -15,6 +15,7 @@ const FREE_GUEST_LIMIT = 5;
 const RATE_WINDOW_MS = 60_000;
 const GUEST_RATE_LIMIT = 20;
 const QUOTA_CONSUME_RATE_LIMIT = 25;
+const KEY_VALIDATE_RATE_LIMIT = 6;
 const AUTH_RATE_LIMIT = 40;
 const TOKEN_CACHE_TTL_MS = 5 * 60_000;
 const GUEST_COOKIE_NAME = 'lg_gid';
@@ -484,6 +485,56 @@ function extractErrorMessage(err: unknown): { status: number; message: string } 
   return { status, message: msg.slice(0, 220) };
 }
 
+const GEMINI_USAGE_CONSOLE_URL = 'https://aistudio.google.com/usage';
+const GEMINI_BILLING_NOTE =
+  "Google's Gemini API does not expose dollar balance or prepaid credit totals to API keys. View live usage, quota tiers, and billing in Google AI Studio.";
+
+function readHeaderValue(headers: unknown, key: string): string | undefined {
+  if (!headers) return undefined;
+  if (typeof (headers as Headers).get === 'function') {
+    const val = (headers as Headers).get(key);
+    return val ? val.slice(0, 80) : undefined;
+  }
+  if (typeof headers === 'object') {
+    const lower = key.toLowerCase();
+    for (const [k, v] of Object.entries(headers as Record<string, unknown>)) {
+      if (k.toLowerCase() === lower && v !== undefined && v !== null) {
+        const str = Array.isArray(v) ? String(v[0] ?? '') : String(v);
+        if (str.trim()) return str.trim().slice(0, 80);
+      }
+    }
+  }
+  return undefined;
+}
+
+function extractRateLimitHeaders(source: unknown): Record<string, string> | null {
+  const errObj = source as {
+    headers?: unknown;
+    httpMeta?: { response?: { headers?: unknown } };
+    response?: { headers?: unknown };
+  };
+  const headers =
+    errObj?.httpMeta?.response?.headers ?? errObj?.response?.headers ?? errObj?.headers;
+  if (!headers) return null;
+
+  const mapping: Array<[string, string]> = [
+    ['limitRequests', 'x-ratelimit-limit-requests'],
+    ['remainingRequests', 'x-ratelimit-remaining-requests'],
+    ['resetRequests', 'x-ratelimit-reset-requests'],
+    ['limitTokens', 'x-ratelimit-limit-tokens'],
+    ['remainingTokens', 'x-ratelimit-remaining-tokens'],
+    ['resetTokens', 'x-ratelimit-reset-tokens'],
+    ['retryAfter', 'retry-after'],
+  ];
+
+  const found: Record<string, string> = {};
+  for (const [field, headerName] of mapping) {
+    const value = readHeaderValue(headers, headerName);
+    if (value) found[field] = value;
+  }
+  return Object.keys(found).length > 0 ? found : null;
+}
+
 async function handleQuotaStatus(
   req: Request,
   res: Response,
@@ -554,6 +605,118 @@ export function createApiApp(options?: {
   // Shared guest quota status endpoints (does not consume quota)
   app.get('/api/quota/status', (req: Request, res: Response) => handleQuotaStatus(req, res, verifyBearer));
   app.get('/api/ai/quota', (req: Request, res: Response) => handleQuotaStatus(req, res, verifyBearer));
+
+  // Quick live validation for the server's configured Gemini API key (does not consume guest quota)
+  app.post('/api/ai/validate-key', async (req: Request, res: Response) => {
+    const ipKey = `kv:ip:${sha256(getClientIp(req)).slice(0, 24)}`;
+    const rl = checkRateLimit(ipKey, KEY_VALIDATE_RATE_LIMIT);
+    if (!rl.allowed) {
+      res.setHeader('Retry-After', String(rl.retryAfterSec));
+      res.status(429).json({
+        configured: checkAiConfigured(),
+        ok: false,
+        status: 'rate_limited',
+        httpStatus: 429,
+        model: MODEL,
+        latencyMs: null,
+        checkedAt: Date.now(),
+        message: `Too many validation checks. Wait ${rl.retryAfterSec}s and try again.`,
+        rateLimit: { retryAfter: `${rl.retryAfterSec}s` },
+        billingNote: GEMINI_BILLING_NOTE,
+        usageConsoleUrl: GEMINI_USAGE_CONSOLE_URL,
+      });
+      return;
+    }
+
+    const configured = checkAiConfigured();
+    const checkedAt = Date.now();
+    if (!configured) {
+      res.status(200).json({
+        configured: false,
+        ok: false,
+        status: 'missing',
+        httpStatus: 503,
+        model: MODEL,
+        latencyMs: null,
+        checkedAt,
+        message: 'No GEMINI_API_KEY is configured on the server. Add one in Settings > Secrets.',
+        rateLimit: null,
+        billingNote: GEMINI_BILLING_NOTE,
+        usageConsoleUrl: GEMINI_USAGE_CONSOLE_URL,
+      });
+      return;
+    }
+
+    const startedAt = Date.now();
+    try {
+      const response = await aiClient.interactions.create({
+        model: MODEL,
+        input: 'Reply with OK.',
+        generation_config: { thinking_level: 'low' },
+        store: false,
+      });
+      const latencyMs = Math.max(1, Date.now() - startedAt);
+      const rateLimit = extractRateLimitHeaders(response);
+      res.status(200).json({
+        configured: true,
+        ok: true,
+        status: 'active',
+        httpStatus: 200,
+        model: MODEL,
+        latencyMs,
+        checkedAt: Date.now(),
+        message: 'Gemini API key is active and responding normally.',
+        rateLimit,
+        billingNote: GEMINI_BILLING_NOTE,
+        usageConsoleUrl: GEMINI_USAGE_CONSOLE_URL,
+      });
+    } catch (err: unknown) {
+      const latencyMs = Math.max(1, Date.now() - startedAt);
+      const raw = err as {
+        status?: number;
+        statusCode?: number;
+        message?: string;
+        body?: string;
+        name?: string;
+      };
+      const combined = `${raw?.message ?? ''} ${typeof raw?.body === 'string' ? raw.body : ''}`;
+      const mapped = extractErrorMessage(err);
+      const rateLimit = extractRateLimitHeaders(err);
+
+      let status: string = 'error';
+      if (combined.includes('ACCOUNT_STATE_INVALID') || combined.includes('deleted or disabled')) {
+        status = 'account_disabled';
+      } else if (
+        mapped.status === 401 ||
+        raw?.name === 'AuthenticationError' ||
+        combined.includes('UNAUTHENTICATED')
+      ) {
+        status = 'auth_failed';
+      } else if (
+        mapped.status === 403 ||
+        combined.includes('PERMISSION_DENIED') ||
+        combined.includes('API_KEY_INVALID')
+      ) {
+        status = 'invalid_key';
+      } else if (mapped.status === 429 || combined.includes('RESOURCE_EXHAUSTED')) {
+        status = 'rate_limited';
+      }
+
+      res.status(200).json({
+        configured: true,
+        ok: false,
+        status,
+        httpStatus: mapped.status,
+        model: MODEL,
+        latencyMs,
+        checkedAt: Date.now(),
+        message: mapped.message,
+        rateLimit,
+        billingNote: GEMINI_BILLING_NOTE,
+        usageConsoleUrl: GEMINI_USAGE_CONSOLE_URL,
+      });
+    }
+  });
 
   // Atomically consume 1 free check across signed cookie, device ID, and browser fingerprint (IP is rate-limit only)
   app.post('/api/quota/consume', async (req: Request, res: Response) => {

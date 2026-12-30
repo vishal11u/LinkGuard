@@ -30,7 +30,16 @@ import {
   DEFAULT_RECOMMENDED_SETTINGS,
   DEFAULT_RULE_PACK,
 } from '../data/defaults';
-import { getOptionalApiBase, requestAiSiteBrief, streamAiAdvisorAnswer } from '../engine/aiClient';
+import {
+  API_BASE_CHANGED_EVENT,
+  API_BASE_STORAGE_KEY,
+  getOptionalApiBase,
+  isExtensionOrigin,
+  loadStoredApiBaseUrl,
+  requestAiSiteBrief,
+  saveStoredApiBaseUrl,
+  streamAiAdvisorAnswer,
+} from '../engine/aiClient';
 import {
   EXTENSION_ACCOUNT_STORAGE_KEY,
   ExtensionAccountProfile,
@@ -225,9 +234,24 @@ export function PopupApp({
   const [chatTurns, setChatTurns] = useState<AiChatTurn[]>([]);
   const [chatStreaming, setChatStreaming] = useState(false);
   const [extAccount, setExtAccount] = useState<ExtensionAccountProfile | null>(null);
+  const [apiBase, setApiBase] = useState<string | null>(() => getOptionalApiBase());
+  const [serverUrlDraft, setServerUrlDraft] = useState('');
+  const [serverUrlError, setServerUrlError] = useState<string | null>(null);
+  const [editingServerUrl, setEditingServerUrl] = useState(false);
   const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() =>
     resolveIsDarkTheme('system')
   );
+
+  // Sync runtime-configured server URL inside the standalone Chrome extension
+  useEffect(() => {
+    void loadStoredApiBaseUrl().then((saved) => {
+      setServerUrlDraft(saved);
+      setApiBase(getOptionalApiBase());
+    });
+    const onApiBaseChange = () => setApiBase(getOptionalApiBase());
+    window.addEventListener(API_BASE_CHANGED_EVENT, onApiBaseChange);
+    return () => window.removeEventListener(API_BASE_CHANGED_EVENT, onApiBaseChange);
+  }, []);
 
   const effectiveDarkMode = isControlled
     ? darkMode
@@ -258,6 +282,12 @@ export function PopupApp({
         if (next && typeof next === 'object') {
           setSettings((prev) => ({ ...prev, ...next }));
         }
+      }
+      if (area === 'local' && changes[API_BASE_STORAGE_KEY]) {
+        void loadStoredApiBaseUrl().then((saved) => {
+          setServerUrlDraft(saved);
+          setApiBase(getOptionalApiBase());
+        });
       }
     };
     chrome.storage.onChanged.addListener(listener);
@@ -651,8 +681,27 @@ export function PopupApp({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isControlled]);
 
+  const handleSaveServerUrl = async () => {
+    const res = await saveStoredApiBaseUrl(serverUrlDraft);
+    if (!res.ok) {
+      setServerUrlError(res.error ?? 'Invalid server URL.');
+      return;
+    }
+    setServerUrlError(null);
+    setServerUrlDraft(res.normalized);
+    setApiBase(getOptionalApiBase());
+    setEditingServerUrl(false);
+    setAiError(null);
+    showNotice(res.normalized ? 'AI server connected' : 'Server URL cleared');
+  };
+
   const handleRunAiBrief = async () => {
     if (!assessment || aiBriefLoading) return;
+    if (getOptionalApiBase() === null) {
+      setActiveTab('ai');
+      setAiError(null);
+      return;
+    }
     if (onRequireQuota && !(await onRequireQuota('use unlimited AI Site Explanations', 'ai_brief'))) return;
     setActiveTab('ai');
     setAiBriefLoading(true);
@@ -1021,16 +1070,89 @@ export function PopupApp({
                 <button
                   type="button"
                   onClick={handleRunAiBrief}
-                  disabled={!assessment || previewEmpty || aiBriefLoading}
-                  className="bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-mono text-[10px] font-bold uppercase px-2.5 py-1 cursor-pointer transition-colors"
+                  disabled={!assessment || previewEmpty || aiBriefLoading || apiBase === null}
+                  className="bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-mono text-[10px] font-bold uppercase px-2.5 py-1 cursor-pointer transition-colors"
                 >
                   {aiBriefLoading ? 'Analyzing...' : aiBrief ? 'Refresh' : 'Explain Site'}
                 </button>
               </div>
 
-              {getOptionalApiBase() === null && (
-                <div className="border border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-950/35 px-2.5 py-2 text-[11px] text-amber-900 dark:text-amber-200 leading-snug">
-                  Core URL, DOM, and download protection runs fully offline. Connect a LinkGuard web server (<code className="font-mono font-bold">VITE_API_BASE_URL</code>) or open the web workbench to use AI explanations.
+              {apiBase === null && (
+                <div className="border border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-950/35 px-2.5 py-2.5 space-y-2 text-[11px] text-amber-900 dark:text-amber-200 leading-snug">
+                  <p>
+                    Core URL, DOM, and download protection runs offline. To use AI Explain here, open the web app or connect a running LinkGuard backend URL.
+                  </p>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => openWebAppPage('/scam-check')}
+                      className="flex-1 bg-indigo-600 hover:bg-indigo-500 text-white py-1.5 px-2 font-mono text-[10px] font-bold uppercase cursor-pointer transition-colors"
+                    >
+                      Open Web App
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingServerUrl((v) => !v)}
+                      className="border border-amber-500/60 bg-white/80 dark:bg-slate-900/70 hover:border-indigo-500 py-1.5 px-2 font-mono text-[10px] font-bold uppercase text-amber-950 dark:text-amber-100 cursor-pointer transition-colors whitespace-nowrap"
+                    >
+                      {editingServerUrl ? 'Hide' : 'Set Server'}
+                    </button>
+                  </div>
+                  {editingServerUrl && (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void handleSaveServerUrl();
+                      }}
+                      className="space-y-1.5 pt-1"
+                    >
+                      <div className="flex border border-amber-400 dark:border-amber-500/50 bg-white dark:bg-slate-950">
+                        <input
+                          type="url"
+                          value={serverUrlDraft}
+                          onChange={(e) => {
+                            setServerUrlDraft(e.target.value);
+                            if (serverUrlError) setServerUrlError(null);
+                          }}
+                          placeholder="https://your-server.com"
+                          className="flex-1 min-w-0 bg-transparent px-2 py-1 font-mono text-[10px] text-slate-900 dark:text-white focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          className="border-l border-amber-400 dark:border-amber-500/50 bg-slate-950 dark:bg-sky-500 text-white dark:text-slate-950 px-2.5 py-1 font-mono text-[9px] font-bold uppercase cursor-pointer"
+                        >
+                          Save
+                        </button>
+                      </div>
+                      {serverUrlError && (
+                        <p className="text-[10px] font-semibold text-rose-700 dark:text-rose-300">
+                          {serverUrlError}
+                        </p>
+                      )}
+                      <p className="text-[9px] opacity-80 leading-tight">
+                        Accepts <code className="font-mono">https://</code> or <code className="font-mono">http://localhost:3000</code>. Saved locally in this browser.
+                      </p>
+                    </form>
+                  )}
+                </div>
+              )}
+
+              {apiBase && isExtensionOrigin() && (
+                <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                  <span className="truncate">Server: {apiBase}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setServerUrlDraft('');
+                      void saveStoredApiBaseUrl('').then(() => {
+                        setApiBase(getOptionalApiBase());
+                        showNotice('Server URL cleared');
+                      });
+                    }}
+                    className="hover:text-rose-600 dark:hover:text-rose-400 uppercase font-bold cursor-pointer shrink-0"
+                  >
+                    Clear
+                  </button>
                 </div>
               )}
 
@@ -1040,7 +1162,7 @@ export function PopupApp({
                 </p>
               )}
 
-              {!aiBrief && !aiBriefLoading && !aiError && getOptionalApiBase() !== null && (
+              {!aiBrief && !aiBriefLoading && !aiError && apiBase !== null && (
                 <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
                   {previewEmpty ? (
                     'Enter or scan a URL first to get a plain-English verdict, brand check, and next step.'
@@ -1108,7 +1230,7 @@ export function PopupApp({
                   <button
                     key={q}
                     type="button"
-                    disabled={chatStreaming || !assessment || previewEmpty}
+                    disabled={chatStreaming || !assessment || previewEmpty || apiBase === null}
                     onClick={() => handleAskAdvisor(q)}
                     className="border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 hover:border-indigo-500 hover:text-indigo-700 dark:hover:text-indigo-300 disabled:opacity-40 disabled:cursor-not-allowed px-2 py-1 text-[10px] font-medium cursor-pointer transition-colors"
                   >
@@ -1149,14 +1271,15 @@ export function PopupApp({
               <input
                 type="text"
                 value={chatQuestion}
+                disabled={apiBase === null}
                 onChange={(e) => setChatQuestion(e.target.value)}
-                placeholder="Ask about this site..."
-                className="flex-1 min-w-0 bg-white dark:bg-slate-900 px-2.5 py-2 text-xs focus:outline-none"
+                placeholder={apiBase === null ? 'Connect a server above to chat...' : 'Ask about this site...'}
+                className="flex-1 min-w-0 bg-white dark:bg-slate-900 px-2.5 py-2 text-xs disabled:opacity-50 focus:outline-none"
               />
               <button
                 type="submit"
-                disabled={chatStreaming || !chatQuestion.trim()}
-                className="bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white px-3 cursor-pointer transition-colors"
+                disabled={chatStreaming || !chatQuestion.trim() || apiBase === null}
+                className="bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed text-white px-3 cursor-pointer transition-colors"
                 aria-label="Ask AI"
               >
                 {chatStreaming ? (

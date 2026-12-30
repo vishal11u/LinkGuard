@@ -1,5 +1,6 @@
 import { auth } from '../firebase/config';
 import {
+  AiKeyStatusResult,
   AiMessageScanResult,
   AiPromoScriptRequest,
   AiPromoScriptResult,
@@ -8,7 +9,102 @@ import {
 import { RiskAssessment } from '../types/linkguard';
 import { buildDeviceHeaders, emitQuotaUpdated } from './deviceId';
 
+export const API_BASE_STORAGE_KEY = 'lg_api_base_url';
+export const API_BASE_CHANGED_EVENT = 'lg-api-base-changed';
+
+let cachedServerApiBase = '';
+
+export function isExtensionOrigin(): boolean {
+  return typeof window !== 'undefined' && window.location.protocol === 'chrome-extension:';
+}
+
+export function validateApiBaseUrl(raw: string): { valid: boolean; normalized: string; error?: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { valid: true, normalized: '' };
+  try {
+    const parsed = new URL(trimmed);
+    const isLocalhost =
+      parsed.hostname === 'localhost' ||
+      parsed.hostname === '127.0.0.1' ||
+      parsed.hostname === '[::1]';
+    if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLocalhost)) {
+      return {
+        valid: false,
+        normalized: '',
+        error: 'Use an https:// URL (or http://localhost for local dev).',
+      };
+    }
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+      return {
+        valid: false,
+        normalized: '',
+        error: 'Enter only the server origin (no query params or credentials).',
+      };
+    }
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    return { valid: true, normalized: `${parsed.origin}${cleanPath}` };
+  } catch {
+    return {
+      valid: false,
+      normalized: '',
+      error: 'Enter a valid URL like https://your-server.com or http://localhost:3000.',
+    };
+  }
+}
+
+export function getStoredApiBaseSync(): string {
+  return cachedServerApiBase;
+}
+
+export async function loadStoredApiBaseUrl(): Promise<string> {
+  let raw = '';
+  try {
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      const data = await chrome.storage.local.get(API_BASE_STORAGE_KEY);
+      raw = typeof data?.[API_BASE_STORAGE_KEY] === 'string' ? data[API_BASE_STORAGE_KEY] : '';
+    } else if (typeof window !== 'undefined') {
+      raw = window.localStorage.getItem(API_BASE_STORAGE_KEY) ?? '';
+    }
+  } catch {
+    raw = '';
+  }
+  const check = validateApiBaseUrl(raw);
+  cachedServerApiBase = check.valid ? check.normalized : '';
+  return cachedServerApiBase;
+}
+
+export async function saveStoredApiBaseUrl(raw: string): Promise<{ ok: boolean; normalized: string; error?: string }> {
+  const check = validateApiBaseUrl(raw);
+  if (!check.valid) {
+    return { ok: false, normalized: '', error: check.error };
+  }
+  cachedServerApiBase = check.normalized;
+  try {
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      if (check.normalized) {
+        await chrome.storage.local.set({ [API_BASE_STORAGE_KEY]: check.normalized });
+      } else {
+        await chrome.storage.local.remove(API_BASE_STORAGE_KEY);
+      }
+    } else if (typeof window !== 'undefined') {
+      if (check.normalized) {
+        window.localStorage.setItem(API_BASE_STORAGE_KEY, check.normalized);
+      } else {
+        window.localStorage.removeItem(API_BASE_STORAGE_KEY);
+      }
+    }
+  } catch {
+    // ignore storage quota errors; in-memory override remains active
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(API_BASE_CHANGED_EVENT, { detail: check.normalized }));
+  }
+  return { ok: true, normalized: check.normalized };
+}
+
 export function getOptionalApiBase(): string | null {
+  if (cachedServerApiBase) return cachedServerApiBase;
+
   const configured =
     typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL
       ? String(import.meta.env.VITE_API_BASE_URL).replace(/\/+$/, '')
@@ -166,6 +262,21 @@ export async function requestAiPromoScript(
     throw new Error(data?.error || `Script generator failed (${res.status}).`);
   }
   return data as AiPromoScriptResult;
+}
+
+export async function validateGeminiApiKey(): Promise<AiKeyStatusResult> {
+  const base = getApiBase();
+  const res = await fetch(`${base}/api/ai/validate-key`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: getApiCredentialsMode(base),
+  });
+
+  const data = await res.json().catch(() => null);
+  if (data && typeof data.status === 'string' && typeof data.message === 'string') {
+    return data as AiKeyStatusResult;
+  }
+  throw new Error(`Could not verify Gemini API key (${res.status}).`);
 }
 
 export async function streamAiAdvisorAnswer(
