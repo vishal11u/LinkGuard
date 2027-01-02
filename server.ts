@@ -19,10 +19,17 @@ const KEY_VALIDATE_RATE_LIMIT = 6;
 const AUTH_RATE_LIMIT = 40;
 const TOKEN_CACHE_TTL_MS = 5 * 60_000;
 const GUEST_COOKIE_NAME = 'lg_gid';
-const QUOTA_STORE_DIR = path.resolve(__dirname, '.runtime');
+const QUOTA_STORE_DIR = process.env.VERCEL
+  ? path.join('/tmp', 'linkguard-runtime')
+  : path.resolve(__dirname, '.runtime');
 const QUOTA_STORE_PATH = path.join(QUOTA_STORE_DIR, 'guest-quota.json');
+const SUBSCRIPTION_STORE_PATH = path.join(QUOTA_STORE_DIR, 'subscriptions.json');
 const GUEST_SECRET_PATH = path.join(QUOTA_STORE_DIR, 'guest-secret');
 const MAX_QUOTA_KEYS = 10_000;
+const DODO_LIVE_API_BASE = 'https://live.dodopayments.com';
+const DODO_TEST_API_BASE = 'https://test.dodopayments.com';
+const DODO_WEBHOOK_TOLERANCE_SEC = 300;
+const DODO_SUBSCRIPTION_ID_RE = /^sub_[A-Za-z0-9_-]{6,120}$/;
 const DEVICE_ID_RE = /^[A-Za-z0-9_-]{16,128}$/;
 const DEVICE_FP_RE = /^[a-f0-9]{32,128}$/i;
 const ALLOWED_QUOTA_ACTIONS = new Set([
@@ -59,6 +66,88 @@ export function loadOrCreateGuestSecret(secretPath = GUEST_SECRET_PATH): string 
 }
 
 const GUEST_HMAC_SECRET = loadOrCreateGuestSecret();
+export const EXTENSION_TOKEN_PREFIX = 'lgext_';
+export const EXTENSION_TOKEN_TTL_MS = 7 * 24 * 60 * 60_000;
+const EXTENSION_TOKEN_DOMAIN_TAG = 'lgext-v1:';
+const EXTENSION_TOKEN_RE = /^lgext_[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+
+function getExtensionTokenSecret(secretOverride?: string): string {
+  if (secretOverride && secretOverride.length >= 16) return secretOverride;
+  const envExtSecret = process.env.EXTENSION_AUTH_SECRET?.trim();
+  if (envExtSecret && envExtSecret.length >= 16) return envExtSecret;
+  return GUEST_HMAC_SECRET;
+}
+
+export function signExtensionToken(
+  user: VerifiedUser,
+  options?: { secret?: string; nowMs?: number; ttlMs?: number }
+): { token: string; expiresAt: number } {
+  const nowMs = options?.nowMs ?? Date.now();
+  const ttlMs = options?.ttlMs ?? EXTENSION_TOKEN_TTL_MS;
+  const expiresAt = nowMs + ttlMs;
+  const payloadJson = JSON.stringify({
+    uid: user.uid,
+    email: user.email || '',
+    exp: expiresAt,
+  });
+  const payloadB64 = Buffer.from(payloadJson, 'utf8').toString('base64url');
+  const key = getExtensionTokenSecret(options?.secret);
+  const sigB64 = crypto
+    .createHmac('sha256', key)
+    .update(`${EXTENSION_TOKEN_DOMAIN_TAG}${payloadB64}`, 'utf8')
+    .digest('base64url');
+  return {
+    token: `${EXTENSION_TOKEN_PREFIX}${payloadB64}.${sigB64}`,
+    expiresAt,
+  };
+}
+
+export function verifyExtensionToken(
+  token: string,
+  options?: { secret?: string; nowMs?: number }
+): VerifiedUser | null {
+  if (!token || token.length > 1024 || !EXTENSION_TOKEN_RE.test(token)) return null;
+  const withoutPrefix = token.slice(EXTENSION_TOKEN_PREFIX.length);
+  const dotIdx = withoutPrefix.indexOf('.');
+  if (dotIdx <= 0) return null;
+  const payloadB64 = withoutPrefix.slice(0, dotIdx);
+  const sigB64 = withoutPrefix.slice(dotIdx + 1);
+  if (!payloadB64 || !sigB64) return null;
+
+  const key = getExtensionTokenSecret(options?.secret);
+  const expectedSigB64 = crypto
+    .createHmac('sha256', key)
+    .update(`${EXTENSION_TOKEN_DOMAIN_TAG}${payloadB64}`, 'utf8')
+    .digest('base64url');
+
+  try {
+    const providedBuf = Buffer.from(sigB64, 'utf8');
+    const expectedBuf = Buffer.from(expectedSigB64, 'utf8');
+    if (providedBuf.length !== expectedBuf.length) return null;
+    if (!crypto.timingSafeEqual(providedBuf, expectedBuf)) return null;
+
+    const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
+      uid?: unknown;
+      email?: unknown;
+      exp?: unknown;
+    };
+    if (typeof parsed?.uid !== 'string' || parsed.uid.length < 4 || parsed.uid.length > 128) {
+      return null;
+    }
+    if (typeof parsed?.exp !== 'number' || !Number.isFinite(parsed.exp)) {
+      return null;
+    }
+    const nowMs = options?.nowMs ?? Date.now();
+    if (parsed.exp <= nowMs) return null;
+
+    return {
+      uid: parsed.uid,
+      email: typeof parsed.email === 'string' ? parsed.email.trim().toLowerCase().slice(0, 160) : '',
+    };
+  } catch {
+    return null;
+  }
+}
 
 function parseAllowedExtensionOrigins(): Set<string> {
   const raw = process.env.ALLOWED_EXTENSION_ORIGINS ?? '';
@@ -114,9 +203,38 @@ interface QuotaEntry {
   updatedAt: number;
 }
 
+type BillingInterval = 'monthly' | 'yearly';
+type SubscriptionStatusValue =
+  | 'none'
+  | 'active'
+  | 'trialing'
+  | 'past_due'
+  | 'canceled'
+  | 'unpaid'
+  | 'incomplete';
+
+interface VerifiedUser {
+  uid: string;
+  email: string;
+}
+
+interface StoredSubscription {
+  uid: string;
+  email: string;
+  customerId: string;
+  subscriptionId: string;
+  status: SubscriptionStatusValue;
+  interval: BillingInterval | null;
+  currentPeriodEnd: number | null;
+  cancelAtPeriodEnd: boolean;
+  updatedAt: number;
+}
+
 const rateBuckets = new Map<string, number[]>();
 const guestUsageByKey = new Map<string, QuotaEntry>();
-const verifiedTokenCache = new Map<string, { uid: string; expiresAt: number }>();
+const verifiedTokenCache = new Map<string, { user: VerifiedUser; expiresAt: number }>();
+const subscriptionByUid = new Map<string, StoredSubscription>();
+const dodoSyncThrottleByUid = new Map<string, number>();
 
 function loadGuestQuotaStore(): void {
   try {
@@ -174,6 +292,425 @@ function scheduleGuestQuotaFlush(): void {
 }
 
 loadGuestQuotaStore();
+
+function loadSubscriptionStore(): void {
+  try {
+    if (!fs.existsSync(SUBSCRIPTION_STORE_PATH)) return;
+    const raw = JSON.parse(fs.readFileSync(SUBSCRIPTION_STORE_PATH, 'utf8')) as {
+      records?: Record<string, Partial<StoredSubscription>>;
+    };
+    if (!raw?.records || typeof raw.records !== 'object') return;
+    for (const [uid, rec] of Object.entries(raw.records)) {
+      if (!uid || !rec || typeof rec !== 'object') continue;
+      subscriptionByUid.set(uid, {
+        uid,
+        email: typeof rec.email === 'string' ? rec.email : '',
+        customerId: typeof rec.customerId === 'string' ? rec.customerId : '',
+        subscriptionId: typeof rec.subscriptionId === 'string' ? rec.subscriptionId : '',
+        status: normalizeSubscriptionStatus(rec.status),
+        interval: rec.interval === 'monthly' || rec.interval === 'yearly' ? rec.interval : null,
+        currentPeriodEnd:
+          typeof rec.currentPeriodEnd === 'number' && Number.isFinite(rec.currentPeriodEnd)
+            ? rec.currentPeriodEnd
+            : null,
+        cancelAtPeriodEnd: Boolean(rec.cancelAtPeriodEnd),
+        updatedAt: typeof rec.updatedAt === 'number' ? rec.updatedAt : Date.now(),
+      });
+    }
+  } catch {
+    // ignore corrupted store
+  }
+}
+
+function flushSubscriptionStore(): void {
+  try {
+    fs.mkdirSync(QUOTA_STORE_DIR, { recursive: true });
+    const payload = {
+      version: 1,
+      records: Object.fromEntries(subscriptionByUid.entries()),
+    };
+    const tmpPath = `${SUBSCRIPTION_STORE_PATH}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(payload), { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmpPath, SUBSCRIPTION_STORE_PATH);
+  } catch {
+    // non-fatal; in-memory state stays authoritative for this process
+  }
+}
+
+function normalizeSubscriptionStatus(raw: unknown): SubscriptionStatusValue {
+  switch (String(raw ?? '').toLowerCase()) {
+    case 'active':
+      return 'active';
+    case 'trialing':
+      return 'trialing';
+    case 'past_due':
+    case 'on_hold':
+      return 'past_due';
+    case 'canceled':
+    case 'cancelled':
+    case 'expired':
+      return 'canceled';
+    case 'unpaid':
+    case 'failed':
+      return 'unpaid';
+    case 'incomplete':
+    case 'pending':
+      return 'incomplete';
+    default:
+      return 'none';
+  }
+}
+
+export function getDodoConfig() {
+  const apiKey = process.env.DODO_PAYMENTS_API_KEY?.trim() || '';
+  const webhookKey = process.env.DODO_PAYMENTS_WEBHOOK_KEY?.trim() || '';
+  const productMonthly = process.env.DODO_PRODUCT_MONTHLY?.trim() || '';
+  const productYearly = process.env.DODO_PRODUCT_YEARLY?.trim() || '';
+  const envRaw = process.env.DODO_PAYMENTS_ENVIRONMENT?.trim().toLowerCase() || '';
+  const isTestMode =
+    envRaw === 'test_mode' || envRaw === 'test' || (!envRaw && apiKey.startsWith('dodo_test_'));
+  const apiBase = isTestMode ? DODO_TEST_API_BASE : DODO_LIVE_API_BASE;
+  const hasProduct = Boolean(productMonthly || productYearly);
+  return {
+    apiKey,
+    webhookKey,
+    productMonthly,
+    productYearly,
+    environment: isTestMode ? 'test_mode' : 'live_mode',
+    apiBase,
+    configured: Boolean(apiKey && hasProduct),
+  };
+}
+
+function isSubscriptionRecordActive(record: StoredSubscription | undefined | null): boolean {
+  if (!record) return false;
+  if (record.status !== 'active' && record.status !== 'trialing') return false;
+  if (record.currentPeriodEnd && record.currentPeriodEnd + 60_000 < Date.now()) {
+    return false;
+  }
+  return true;
+}
+
+function toSubscriptionSnapshot(record: StoredSubscription | undefined | null) {
+  const active = isSubscriptionRecordActive(record);
+  return {
+    status: record?.status ?? 'none',
+    active,
+    interval: record?.interval ?? null,
+    currentPeriodEnd: record?.currentPeriodEnd ?? null,
+    cancelAtPeriodEnd: Boolean(record?.cancelAtPeriodEnd),
+    hasCustomerPortal: Boolean(record?.customerId),
+  };
+}
+
+function upsertSubscriptionRecord(record: StoredSubscription): StoredSubscription {
+  subscriptionByUid.set(record.uid, record);
+  flushSubscriptionStore();
+  return record;
+}
+
+function findUidByCustomerId(customerId: string): string | null {
+  if (!customerId) return null;
+  for (const [uid, rec] of subscriptionByUid.entries()) {
+    if (rec.customerId === customerId) return uid;
+  }
+  return null;
+}
+
+function resolveIntervalFromProductId(productId: string | undefined): BillingInterval | null {
+  if (!productId) return null;
+  const cfg = getDodoConfig();
+  if (cfg.productMonthly && productId === cfg.productMonthly) return 'monthly';
+  if (cfg.productYearly && productId === cfg.productYearly) return 'yearly';
+  return null;
+}
+
+/**
+ * Verifies Dodo Payments webhooks using the Standard Webhooks spec:
+ * HMAC-SHA256 over `${webhook-id}.${webhook-timestamp}.${rawBody}` with base64-decoded `whsec_` key.
+ */
+export function verifyDodoWebhookSignature(
+  rawBody: Buffer,
+  headers: {
+    webhookId?: string;
+    webhookTimestamp?: string;
+    webhookSignature?: string;
+  },
+  secret: string,
+  nowSec = Math.floor(Date.now() / 1000)
+): boolean {
+  const { webhookId, webhookTimestamp, webhookSignature } = headers;
+  if (!webhookId || !webhookTimestamp || !webhookSignature || !secret || !rawBody) {
+    return false;
+  }
+  if (!/^\d+$/.test(webhookTimestamp.trim())) return false;
+  const tsNum = Number(webhookTimestamp.trim());
+  if (!Number.isFinite(tsNum) || Math.abs(nowSec - tsNum) > DODO_WEBHOOK_TOLERANCE_SEC) {
+    return false;
+  }
+
+  const secretRaw = secret.trim().startsWith('whsec_')
+    ? secret.trim().slice(6)
+    : secret.trim();
+  let keyBytes: Buffer;
+  try {
+    keyBytes = Buffer.from(secretRaw, 'base64');
+  } catch {
+    return false;
+  }
+  if (keyBytes.length === 0) return false;
+
+  const signedContent = `${webhookId.trim()}.${webhookTimestamp.trim()}.${rawBody.toString('utf8')}`;
+  const expectedB64 = crypto.createHmac('sha256', keyBytes).update(signedContent, 'utf8').digest('base64');
+  const expectedBuf = Buffer.from(expectedB64, 'base64');
+
+  const candidates = webhookSignature.trim().split(/\s+/);
+  for (const entry of candidates) {
+    const commaIdx = entry.indexOf(',');
+    if (commaIdx === -1) continue;
+    const version = entry.slice(0, commaIdx);
+    const sigValue = entry.slice(commaIdx + 1);
+    if (version !== 'v1' || !sigValue) continue;
+    try {
+      const sigBuf = Buffer.from(sigValue, 'base64');
+      if (sigBuf.length === expectedBuf.length && crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+        return true;
+      }
+    } catch {
+      // ignore malformed candidate
+    }
+  }
+  return false;
+}
+
+async function dodoRequest<T = any>(
+  method: 'GET' | 'POST',
+  endpoint: string,
+  body?: unknown
+): Promise<{ ok: boolean; status: number; data: T }> {
+  const cfg = getDodoConfig();
+  if (!cfg.apiKey) {
+    return { ok: false, status: 503, data: { error: { message: 'Dodo Payments is not configured.' } } as T };
+  }
+  const url = `${cfg.apiBase}${endpoint}`;
+  const res = await fetch(url, {
+    method,
+    headers: {
+      Authorization: `Bearer ${cfg.apiKey}`,
+      ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
+    },
+    body: method === 'POST' && body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const data = (await res.json().catch(() => ({}))) as T;
+  return { ok: res.ok, status: res.status, data };
+}
+
+function getTrustedAppOrigin(req: Request): string {
+  const configuredAppUrl = process.env.APP_URL?.trim().replace(/\/+$/, '');
+  if (configuredAppUrl) {
+    try {
+      const parsed = new URL(configuredAppUrl);
+      if (parsed.protocol === 'https:' || parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') {
+        return parsed.origin;
+      }
+    } catch {
+      // fall through
+    }
+  }
+  const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  if (originHeader && isOriginAllowedForCors(originHeader, req)) {
+    try {
+      const parsed = new URL(originHeader);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return parsed.origin;
+      }
+    } catch {
+      // fall through
+    }
+  }
+  const fwdProto =
+    typeof req.headers['x-forwarded-proto'] === 'string'
+      ? req.headers['x-forwarded-proto'].split(',')[0].trim()
+      : '';
+  const proto = fwdProto === 'https' || req.secure ? 'https' : 'http';
+  const fwdHost =
+    typeof req.headers['x-forwarded-host'] === 'string'
+      ? req.headers['x-forwarded-host'].split(',')[0].trim()
+      : '';
+  const host = fwdHost || (typeof req.headers.host === 'string' ? req.headers.host.trim() : '');
+  if (host) return `${proto}://${host}`;
+  return 'https://link-guard-ten.vercel.app';
+}
+
+function findUidByEmail(email: string): string | null {
+  const normalized = email.trim().toLowerCase();
+  if (!normalized) return null;
+  for (const [uid, rec] of subscriptionByUid.entries()) {
+    if (rec.email.trim().toLowerCase() === normalized) return uid;
+  }
+  return null;
+}
+
+function parseDodoDateMs(raw: unknown): number | null {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    return raw < 10_000_000_000 ? raw * 1000 : raw;
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    const parsed = Date.parse(raw);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return null;
+}
+
+function applyDodoSubscriptionObject(
+  sub: any,
+  fallbackUid?: string,
+  fallbackEmail?: string
+): StoredSubscription | null {
+  if (!sub || typeof sub !== 'object') return null;
+  const customerId =
+    typeof sub.customer_id === 'string'
+      ? sub.customer_id
+      : typeof sub.customer?.customer_id === 'string'
+      ? sub.customer.customer_id
+      : typeof sub.customer?.id === 'string'
+      ? sub.customer.id
+      : '';
+  const customerEmail =
+    typeof sub.customer?.email === 'string'
+      ? sub.customer.email.trim().toLowerCase()
+      : fallbackEmail?.trim().toLowerCase() || '';
+  const metaUid =
+    typeof sub.metadata?.firebase_uid === 'string' ? sub.metadata.firebase_uid.trim() : '';
+  const uid =
+    metaUid ||
+    fallbackUid ||
+    findUidByCustomerId(customerId) ||
+    findUidByEmail(customerEmail) ||
+    '';
+  if (!uid) return null;
+
+  const existing = subscriptionByUid.get(uid);
+  const productId =
+    typeof sub.product_id === 'string'
+      ? sub.product_id
+      : typeof sub.product_cart?.[0]?.product_id === 'string'
+      ? sub.product_cart[0].product_id
+      : undefined;
+  const freq = String(sub.payment_frequency_interval ?? '').toLowerCase();
+  const interval: BillingInterval | null =
+    resolveIntervalFromProductId(productId) ??
+    (freq === 'year' || freq === 'yearly'
+      ? 'yearly'
+      : freq === 'month' || freq === 'monthly'
+      ? 'monthly'
+      : existing?.interval ?? null);
+  const currentPeriodEnd =
+    parseDodoDateMs(sub.next_billing_date) ??
+    parseDodoDateMs(sub.expires_at) ??
+    existing?.currentPeriodEnd ??
+    null;
+  const subId =
+    typeof sub.subscription_id === 'string'
+      ? sub.subscription_id
+      : typeof sub.id === 'string'
+      ? sub.id
+      : existing?.subscriptionId || '';
+
+  return upsertSubscriptionRecord({
+    uid,
+    email: customerEmail || existing?.email || '',
+    customerId: customerId || existing?.customerId || '',
+    subscriptionId: subId,
+    status: normalizeSubscriptionStatus(sub.status),
+    interval,
+    currentPeriodEnd,
+    cancelAtPeriodEnd: Boolean(sub.cancel_at_next_billing_date),
+    updatedAt: Date.now(),
+  });
+}
+
+function extractItemsArray(data: any): any[] {
+  if (Array.isArray(data)) return data;
+  if (Array.isArray(data?.items)) return data.items;
+  if (Array.isArray(data?.data)) return data.data;
+  return [];
+}
+
+async function syncSubscriptionFromDodo(
+  user: VerifiedUser,
+  force = false
+): Promise<StoredSubscription | null> {
+  const cfg = getDodoConfig();
+  if (!cfg.apiKey) return subscriptionByUid.get(user.uid) ?? null;
+
+  const cached = subscriptionByUid.get(user.uid);
+  if (!force && isSubscriptionRecordActive(cached)) {
+    return cached!;
+  }
+
+  const lastSync = dodoSyncThrottleByUid.get(user.uid) ?? 0;
+  if (!force && Date.now() - lastSync < 20_000) {
+    return cached ?? null;
+  }
+  dodoSyncThrottleByUid.set(user.uid, Date.now());
+
+  try {
+    let customerId = cached?.customerId || '';
+    if (!customerId && user.email) {
+      const custRes = await dodoRequest(
+        'GET',
+        `/customers?email=${encodeURIComponent(user.email)}&page_size=5`
+      );
+      if (custRes.ok) {
+        const customers = extractItemsArray(custRes.data);
+        for (const cust of customers) {
+          const cid =
+            typeof cust?.customer_id === 'string'
+              ? cust.customer_id
+              : typeof cust?.id === 'string'
+              ? cust.id
+              : '';
+          if (!cid) continue;
+          const subsRes = await dodoRequest(
+            'GET',
+            `/subscriptions?customer_id=${encodeURIComponent(cid)}&page_size=10`
+          );
+          if (!subsRes.ok) continue;
+          const subs = extractItemsArray(subsRes.data);
+          const matched = subs.find((s) => s?.metadata?.firebase_uid === user.uid);
+          const active = subs.find((s) => String(s?.status ?? '').toLowerCase() === 'active');
+          const picked = matched || active;
+          if (picked) {
+            return applyDodoSubscriptionObject(picked, user.uid, user.email);
+          }
+          if (!customerId) customerId = cid;
+        }
+      }
+    }
+
+    if (customerId) {
+      const subsRes = await dodoRequest(
+        'GET',
+        `/subscriptions?customer_id=${encodeURIComponent(customerId)}&page_size=10`
+      );
+      if (subsRes.ok) {
+        const subs = extractItemsArray(subsRes.data);
+        if (subs.length > 0) {
+          const active = subs.find((s) => String(s?.status ?? '').toLowerCase() === 'active');
+          const chosen = active ?? subs[0];
+          return applyDodoSubscriptionObject(chosen, user.uid, user.email);
+        }
+      }
+    }
+  } catch {
+    // keep cached state if Dodo Payments is temporarily unreachable
+  }
+
+  return cached ?? null;
+}
+
+loadSubscriptionStore();
 
 function sha256(val: string): string {
   return crypto.createHash('sha256').update(val).digest('hex');
@@ -321,11 +858,11 @@ function checkRateLimit(key: string, maxRequests: number): { allowed: boolean; r
   return { allowed: true, retryAfterSec: 0 };
 }
 
-async function verifyFirebaseIdToken(idToken: string): Promise<string | null> {
+async function verifyFirebaseUser(idToken: string): Promise<VerifiedUser | null> {
   if (!FIREBASE_WEB_API_KEY || !idToken || idToken.length < 40) return null;
   const cacheKey = sha256(idToken);
   const cached = verifiedTokenCache.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) return cached.uid;
+  if (cached && cached.expiresAt > Date.now()) return cached.user;
 
   try {
     const res = await fetch(
@@ -337,89 +874,71 @@ async function verifyFirebaseIdToken(idToken: string): Promise<string | null> {
       }
     );
     if (!res.ok) return null;
-    const data = (await res.json()) as { users?: Array<{ localId?: string; emailVerified?: boolean }> };
+    const data = (await res.json()) as {
+      users?: Array<{ localId?: string; email?: string; emailVerified?: boolean }>;
+    };
     const user = data?.users?.[0];
-    // Match Firestore security rules: require verified email on server-side AI routes too
+    // Match Firestore security rules: require verified email on server-side AI & billing routes
     if (!user?.localId || user.emailVerified !== true) return null;
+    const verified: VerifiedUser = {
+      uid: user.localId,
+      email: typeof user.email === 'string' ? user.email.trim().toLowerCase() : '',
+    };
     if (verifiedTokenCache.size > 2000) {
       verifiedTokenCache.clear();
     }
-    verifiedTokenCache.set(cacheKey, { uid: user.localId, expiresAt: Date.now() + TOKEN_CACHE_TTL_MS });
-    return user.localId;
+    verifiedTokenCache.set(cacheKey, { user: verified, expiresAt: Date.now() + TOKEN_CACHE_TTL_MS });
+    return verified;
   } catch {
     return null;
   }
 }
 
+async function verifyFirebaseIdToken(idToken: string): Promise<string | null> {
+  const user = await verifyFirebaseUser(idToken);
+  return user?.uid ?? null;
+}
+
 function createAiGuardMiddleware(
-  verifyTokenFn: (token: string) => Promise<string | null>,
-  checkAiConfiguredFn: () => boolean
+  verifyUserFn: (token: string) => Promise<VerifiedUser | null>,
+  hasActiveSubFn: (user: VerifiedUser) => Promise<boolean>
 ) {
   return async function aiGuardMiddleware(req: Request, res: Response, next: NextFunction): Promise<void> {
     const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      const uid = await verifyTokenFn(authHeader.slice(7).trim());
-      if (!uid) {
-        res.status(401).json({ error: 'Your session expired or your email is unverified. Please sign in again to use AI tools.' });
-        return;
-      }
-      const rl = checkRateLimit(`uid:${uid}`, AUTH_RATE_LIMIT);
-      if (!rl.allowed) {
-        res.setHeader('Retry-After', String(rl.retryAfterSec));
-        res.status(429).json({ error: `Rate limit reached. Try again in ${rl.retryAfterSec}s.` });
-        return;
-      }
-      next();
-      return;
-    }
-
-    // Guest path: rate-limit by IP, enforce 5 free checks strictly by signed cookie + device ID + fingerprint
-    const keys = resolveGuestKeys(req, res, true);
-    const rl = checkRateLimit(keys.ipKey, GUEST_RATE_LIMIT);
-    if (!rl.allowed) {
-      res.setHeader('Retry-After', String(rl.retryAfterSec));
-      res.status(429).json({ error: `Too many requests. Please wait ${rl.retryAfterSec}s and try again.` });
-      return;
-    }
-
-    const used = getGuestUsed(keys);
-    if (used >= FREE_GUEST_LIMIT) {
-      recordGuestUsage(keys, used);
-      res.setHeader('X-LinkGuard-Guest-Remaining', '0');
-      res.status(402).json({
-        error: `Free limit reached (${FREE_GUEST_LIMIT}/${FREE_GUEST_LIMIT}) on this device or browser. Sign in with Google for unlimited checks and cloud history.`,
-        code: 'GUEST_QUOTA_EXCEEDED',
-        used,
-        remaining: 0,
-        limit: FREE_GUEST_LIMIT,
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({
+        code: 'AUTH_REQUIRED',
+        error: 'Sign in with Google and subscribe to LinkGuard Pro to use AI features.',
       });
       return;
     }
 
-    if (!checkAiConfiguredFn()) {
-      res.setHeader('X-LinkGuard-Guest-Remaining', String(Math.max(0, FREE_GUEST_LIMIT - used)));
-      res.status(503).json({ error: 'Gemini AI is not configured. Check Settings > Secrets.' });
+    const verifiedUser = await verifyUserFn(authHeader.slice(7).trim());
+    if (!verifiedUser) {
+      res.status(401).json({
+        code: 'AUTH_REQUIRED',
+        error: 'Your session expired or your email is unverified. Please sign in again to use AI features.',
+      });
       return;
     }
 
-    // Defer quota deduction until the AI call actually succeeds so failed requests never burn a guest check.
-    res.setHeader('X-LinkGuard-Guest-Remaining', String(Math.max(0, FREE_GUEST_LIMIT - used)));
-    const pending: PendingGuestQuota = {
-      keys,
-      usedBefore: used,
-      committed: false,
-      commit: () => {
-        if (pending.committed) {
-          return Math.max(0, FREE_GUEST_LIMIT - getGuestUsed(keys));
-        }
-        pending.committed = true;
-        const latestUsed = getGuestUsed(keys);
-        const nextUsed = Math.min(FREE_GUEST_LIMIT, Math.max(pending.usedBefore, latestUsed) + 1);
-        recordGuestUsage(keys, nextUsed);
-        return Math.max(0, FREE_GUEST_LIMIT - nextUsed);
-      },
-    };
-    res.locals.pendingGuestQuota = pending;
+    const rl = checkRateLimit(`uid:${verifiedUser.uid}`, AUTH_RATE_LIMIT);
+    if (!rl.allowed) {
+      res.setHeader('Retry-After', String(rl.retryAfterSec));
+      res.status(429).json({ error: `Rate limit reached. Try again in ${rl.retryAfterSec}s.` });
+      return;
+    }
+
+    const subscribed = await hasActiveSubFn(verifiedUser);
+    if (!subscribed) {
+      res.status(402).json({
+        code: 'SUBSCRIPTION_REQUIRED',
+        error: 'An active LinkGuard Pro subscription is required to use AI features.',
+      });
+      return;
+    }
+
+    res.locals.verifiedUser = verifiedUser;
     next();
   };
 }
@@ -566,11 +1085,74 @@ async function handleQuotaStatus(
 export function createApiApp(options?: {
   aiClient?: Pick<GoogleGenAI, 'interactions'>;
   verifyToken?: (token: string) => Promise<string | null>;
+  verifyUser?: (token: string) => Promise<VerifiedUser | null>;
+  hasActiveSubscription?: (uid: string, email?: string) => Promise<boolean>;
   isAiConfigured?: () => boolean;
 }) {
   const aiClient = options?.aiClient ?? ai;
   const checkAiConfigured = options?.isAiConfigured ?? hasApiKey;
   const app = express();
+
+  // Dodo Payments webhook (Standard Webhooks) MUST receive raw unmodified bytes for HMAC-SHA256 verification
+  app.post(
+    '/api/billing/webhook',
+    express.raw({ type: 'application/json', limit: '256kb' }),
+    async (req: Request, res: Response) => {
+      const cfg = getDodoConfig();
+      if (!cfg.webhookKey) {
+        res.status(503).json({ error: 'Dodo Payments webhook key is not configured.' });
+        return;
+      }
+      const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.from('');
+      const webhookId =
+        typeof req.headers['webhook-id'] === 'string' ? req.headers['webhook-id'] : undefined;
+      const webhookTimestamp =
+        typeof req.headers['webhook-timestamp'] === 'string'
+          ? req.headers['webhook-timestamp']
+          : undefined;
+      const webhookSignature =
+        typeof req.headers['webhook-signature'] === 'string'
+          ? req.headers['webhook-signature']
+          : undefined;
+      if (
+        !verifyDodoWebhookSignature(
+          rawBody,
+          { webhookId, webhookTimestamp, webhookSignature },
+          cfg.webhookKey
+        )
+      ) {
+        res.status(400).json({ error: 'Invalid Dodo webhook signature.' });
+        return;
+      }
+      let event: any;
+      try {
+        event = JSON.parse(rawBody.toString('utf8'));
+      } catch {
+        res.status(400).json({ error: 'Malformed webhook payload.' });
+        return;
+      }
+
+      try {
+        const type = typeof event?.type === 'string' ? event.type.toLowerCase() : '';
+        const obj = event?.data;
+        if (type.startsWith('subscription.') && obj && typeof obj === 'object') {
+          applyDodoSubscriptionObject(obj);
+        } else if (type === 'payment.succeeded' && typeof obj?.subscription_id === 'string' && cfg.apiKey) {
+          const subRes = await dodoRequest(
+            'GET',
+            `/subscriptions/${encodeURIComponent(obj.subscription_id)}`
+          );
+          if (subRes.ok) {
+            applyDodoSubscriptionObject(subRes.data);
+          }
+        }
+        res.json({ received: true });
+      } catch {
+        res.status(500).json({ error: 'Webhook processing failed.' });
+      }
+    }
+  );
+
   app.use(express.json({ limit: '100kb' }));
 
   // Origin-checked CORS for cross-origin extension calls (never wildcard * with credentials)
@@ -596,11 +1178,285 @@ export function createApiApp(options?: {
 
   // Health endpoint
   app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({ ok: true, aiConfigured: checkAiConfigured() });
+    res.json({
+      ok: true,
+      aiConfigured: checkAiConfigured(),
+      billingConfigured: getDodoConfig().configured,
+      billingProvider: 'dodo',
+    });
   });
 
-  const verifyBearer = options?.verifyToken ?? verifyFirebaseIdToken;
-  const aiGuardMiddleware = createAiGuardMiddleware(verifyBearer, checkAiConfigured);
+  // Firebase-only verifier (used for issuing extension tokens & managing billing)
+  const verifyFirebaseBearer: (token: string) => Promise<VerifiedUser | null> = options?.verifyUser
+    ? async (token: string) => {
+        if (token.startsWith(EXTENSION_TOKEN_PREFIX)) return null;
+        return options.verifyUser!(token);
+      }
+    : options?.verifyToken
+    ? async (token: string) => {
+        if (token.startsWith(EXTENSION_TOKEN_PREFIX)) return null;
+        const uid = await options.verifyToken!(token);
+        return uid ? { uid, email: '' } : null;
+      }
+    : async (token: string) => {
+        if (token.startsWith(EXTENSION_TOKEN_PREFIX)) return null;
+        return verifyFirebaseUser(token);
+      };
+
+  // Accepts either a Firebase ID token or a valid short-lived lgext_ extension token
+  // (subscription entitlement is still verified server-side on every AI request)
+  const verifyUserBearer = async (token: string): Promise<VerifiedUser | null> => {
+    if (!token) return null;
+    if (token.startsWith(EXTENSION_TOKEN_PREFIX)) {
+      return verifyExtensionToken(token);
+    }
+    return verifyFirebaseBearer(token);
+  };
+
+  const verifyBearer = async (token: string): Promise<string | null> => {
+    const user = await verifyUserBearer(token);
+    return user?.uid ?? null;
+  };
+
+  const hasActiveSubscriptionFn = async (user: VerifiedUser): Promise<boolean> => {
+    if (options?.hasActiveSubscription) {
+      return options.hasActiveSubscription(user.uid, user.email);
+    }
+    const existing = subscriptionByUid.get(user.uid);
+    if (isSubscriptionRecordActive(existing)) return true;
+    const synced = await syncSubscriptionFromDodo(user, false);
+    return isSubscriptionRecordActive(synced);
+  };
+
+  const aiGuardMiddleware = createAiGuardMiddleware(verifyUserBearer, hasActiveSubscriptionFn);
+
+  // Issue a short-lived signed extension session token (strictly requires a real Firebase ID token)
+  app.post('/api/billing/extension-token', async (req: Request, res: Response) => {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({
+        code: 'AUTH_REQUIRED',
+        error: 'Sign in with Google on the web app to connect your extension.',
+      });
+      return;
+    }
+    const rawToken = authHeader.slice(7).trim();
+    if (!rawToken || rawToken.startsWith(EXTENSION_TOKEN_PREFIX)) {
+      res.status(401).json({
+        code: 'AUTH_REQUIRED',
+        error: 'A fresh web app sign-in is required to issue an extension session.',
+      });
+      return;
+    }
+    const verifiedUser = await verifyFirebaseBearer(rawToken);
+    if (!verifiedUser) {
+      res.status(401).json({
+        code: 'AUTH_REQUIRED',
+        error: 'Your session expired or your email is unverified. Please sign in again.',
+      });
+      return;
+    }
+    const rl = checkRateLimit(`exttok:${verifiedUser.uid}`, 15);
+    if (!rl.allowed) {
+      res.setHeader('Retry-After', String(rl.retryAfterSec));
+      res.status(429).json({ error: `Rate limit reached. Try again in ${rl.retryAfterSec}s.` });
+      return;
+    }
+    const issued = signExtensionToken(verifiedUser);
+    res.json({
+      token: issued.token,
+      expiresAt: issued.expiresAt,
+    });
+  });
+
+  // Billing endpoints (Dodo Payments Checkout Sessions, Customer Portal, Return Verification, Status)
+  app.get('/api/billing/status', async (req: Request, res: Response) => {
+    const cfg = getDodoConfig();
+    const authHeader = req.headers.authorization;
+    const verifiedUser =
+      authHeader && authHeader.startsWith('Bearer ')
+        ? await verifyUserBearer(authHeader.slice(7).trim())
+        : null;
+
+    let record: StoredSubscription | null = null;
+    if (verifiedUser) {
+      record = await syncSubscriptionFromDodo(verifiedUser, false);
+    }
+
+    res.json({
+      configured: cfg.configured,
+      provider: 'dodo',
+      signedIn: Boolean(verifiedUser),
+      plans: {
+        monthly: { available: Boolean(cfg.productMonthly), label: 'Monthly', interval: 'monthly' },
+        yearly: { available: Boolean(cfg.productYearly), label: 'Yearly', interval: 'yearly' },
+      },
+      subscription: toSubscriptionSnapshot(record),
+    });
+  });
+
+  app.post('/api/billing/create-checkout-session', async (req: Request, res: Response) => {
+    const authHeader = req.headers.authorization;
+    const verifiedUser =
+      authHeader && authHeader.startsWith('Bearer ')
+        ? await verifyFirebaseBearer(authHeader.slice(7).trim())
+        : null;
+    if (!verifiedUser) {
+      res.status(401).json({ code: 'AUTH_REQUIRED', error: 'Sign in with Google before subscribing.' });
+      return;
+    }
+
+    const cfg = getDodoConfig();
+    const interval =
+      req.body?.interval === 'yearly' ? 'yearly' : req.body?.interval === 'monthly' ? 'monthly' : '';
+    if (!interval) {
+      res.status(400).json({ error: 'Choose either the monthly or yearly plan.' });
+      return;
+    }
+
+    const productId = interval === 'yearly' ? cfg.productYearly : cfg.productMonthly;
+    if (!cfg.apiKey || !productId) {
+      res.status(503).json({
+        code: 'BILLING_NOT_CONFIGURED',
+        error:
+          'Dodo Payments is not configured yet. Add DODO_PAYMENTS_API_KEY and Dodo product IDs in Settings > Secrets.',
+      });
+      return;
+    }
+
+    const appOrigin = getTrustedAppOrigin(req);
+    const existing = subscriptionByUid.get(verifiedUser.uid);
+    const payload: Record<string, unknown> = {
+      product_cart: [{ product_id: productId, quantity: 1 }],
+      return_url: `${appOrigin}/?billing=return`,
+      metadata: {
+        firebase_uid: verifiedUser.uid,
+        plan_interval: interval,
+      },
+    };
+    if (existing?.customerId) {
+      payload.customer = { customer_id: existing.customerId };
+    } else if (verifiedUser.email) {
+      payload.customer = { email: verifiedUser.email };
+    }
+
+    const dodoRes = await dodoRequest('POST', '/checkouts', payload);
+    const checkoutUrl =
+      typeof dodoRes.data?.checkout_url === 'string'
+        ? dodoRes.data.checkout_url
+        : typeof dodoRes.data?.payment_link === 'string'
+        ? dodoRes.data.payment_link
+        : '';
+    if (!dodoRes.ok || !checkoutUrl) {
+      const msg =
+        dodoRes.data?.message ||
+        dodoRes.data?.error?.message ||
+        'Unable to create Dodo Payments checkout session.';
+      res
+        .status(dodoRes.status >= 400 && dodoRes.status < 600 ? dodoRes.status : 502)
+        .json({ error: msg });
+      return;
+    }
+    res.json({ url: checkoutUrl });
+  });
+
+  app.post('/api/billing/create-portal-session', async (req: Request, res: Response) => {
+    const authHeader = req.headers.authorization;
+    const verifiedUser =
+      authHeader && authHeader.startsWith('Bearer ')
+        ? await verifyFirebaseBearer(authHeader.slice(7).trim())
+        : null;
+    if (!verifiedUser) {
+      res.status(401).json({ code: 'AUTH_REQUIRED', error: 'Sign in with Google to manage billing.' });
+      return;
+    }
+
+    const cfg = getDodoConfig();
+    if (!cfg.apiKey) {
+      res.status(503).json({
+        code: 'BILLING_NOT_CONFIGURED',
+        error: 'Dodo Payments is not configured yet.',
+      });
+      return;
+    }
+
+    const record = await syncSubscriptionFromDodo(verifiedUser, false);
+    if (!record?.customerId) {
+      res.status(404).json({ error: 'No billing profile found for this account yet.' });
+      return;
+    }
+
+    const appOrigin = getTrustedAppOrigin(req);
+    const portalRes = await dodoRequest(
+      'POST',
+      `/customers/${encodeURIComponent(record.customerId)}/customer-portal/session?return_url=${encodeURIComponent(
+        `${appOrigin}/`
+      )}`
+    );
+    const portalUrl =
+      typeof portalRes.data?.link === 'string'
+        ? portalRes.data.link
+        : typeof portalRes.data?.url === 'string'
+        ? portalRes.data.url
+        : '';
+    if (!portalRes.ok || !portalUrl) {
+      const msg =
+        portalRes.data?.message ||
+        portalRes.data?.error?.message ||
+        'Unable to open Dodo customer portal.';
+      res
+        .status(portalRes.status >= 400 && portalRes.status < 600 ? portalRes.status : 502)
+        .json({ error: msg });
+      return;
+    }
+    res.json({ url: portalUrl });
+  });
+
+  app.post('/api/billing/verify-session', async (req: Request, res: Response) => {
+    const authHeader = req.headers.authorization;
+    const verifiedUser =
+      authHeader && authHeader.startsWith('Bearer ')
+        ? await verifyFirebaseBearer(authHeader.slice(7).trim())
+        : null;
+    if (!verifiedUser) {
+      res.status(401).json({ code: 'AUTH_REQUIRED', error: 'Sign in with Google to verify your subscription.' });
+      return;
+    }
+
+    const subscriptionId = clampString(req.body?.subscriptionId, 160);
+    if (!DODO_SUBSCRIPTION_ID_RE.test(subscriptionId)) {
+      res.status(400).json({ error: 'Invalid Dodo subscription ID.' });
+      return;
+    }
+
+    const cfg = getDodoConfig();
+    if (!cfg.apiKey) {
+      res.status(503).json({ error: 'Dodo Payments is not configured on the server.' });
+      return;
+    }
+
+    const subRes = await dodoRequest('GET', `/subscriptions/${encodeURIComponent(subscriptionId)}`);
+    if (!subRes.ok || !subRes.data) {
+      res.status(404).json({ error: 'Subscription could not be verified with Dodo Payments.' });
+      return;
+    }
+
+    const sub = subRes.data;
+    const metaUid =
+      typeof sub?.metadata?.firebase_uid === 'string' ? sub.metadata.firebase_uid.trim() : '';
+    const custEmail =
+      typeof sub?.customer?.email === 'string' ? sub.customer.email.trim().toLowerCase() : '';
+    const isOwner =
+      (metaUid && metaUid === verifiedUser.uid) ||
+      (!metaUid && custEmail && verifiedUser.email && custEmail === verifiedUser.email);
+    if (!isOwner) {
+      res.status(403).json({ error: 'This subscription belongs to a different account.' });
+      return;
+    }
+
+    const record = applyDodoSubscriptionObject(sub, verifiedUser.uid, verifiedUser.email);
+    res.json({ subscription: toSubscriptionSnapshot(record) });
+  });
 
   // Shared guest quota status endpoints (does not consume quota)
   app.get('/api/quota/status', (req: Request, res: Response) => handleQuotaStatus(req, res, verifyBearer));
@@ -1139,6 +1995,10 @@ export function createApiApp(options?: {
     }
   });
 
+  app.all('/api/*', (req: Request, res: Response) => {
+    res.status(404).json({ error: `API route not found: ${req.method} ${req.path}` });
+  });
+
   return app;
 }
 
@@ -1146,6 +2006,8 @@ export function resetQuotaStateForTests(): void {
   guestUsageByKey.clear();
   rateBuckets.clear();
   verifiedTokenCache.clear();
+  subscriptionByUid.clear();
+  dodoSyncThrottleByUid.clear();
 }
 
 async function startServer() {

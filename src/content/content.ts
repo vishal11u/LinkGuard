@@ -3,7 +3,11 @@
 // Injects Shadow-DOM isolated warning modal and non-intrusive toast alerts using safe textContent bindings.
 
 import { extractDomainParts, findBrandInTitle } from '../engine/brands';
-import { WEB_APP_SYNC_CHANNEL, isTrustedWebAppOrigin } from '../engine/extensionAuth';
+import {
+  WEB_APP_SYNC_CHANNEL,
+  isTrustedWebAppOrigin,
+  isValidExtensionToken,
+} from '../engine/extensionAuth';
 import { SCAREWARE_PHRASES } from '../engine/riskEngine';
 import { PageScanReport, RiskAssessment } from '../types/linkguard';
 
@@ -392,11 +396,18 @@ window.addEventListener('message', (event) => {
     if (!isTrustedWebAppOrigin(window.location.origin) || event.origin !== window.location.origin) {
       return;
     }
+    const extensionToken =
+      data.extensionToken === null
+        ? null
+        : isValidExtensionToken(data.extensionToken)
+        ? data.extensionToken
+        : undefined;
     chrome.runtime
       .sendMessage({
         type: 'LG_SYNC_ACCOUNT',
         account: data.account ?? null,
         settings: data.settings,
+        ...(extensionToken !== undefined ? { extensionToken } : {}),
       })
       .catch(() => {});
     return;

@@ -3,8 +3,10 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Crown,
   Loader2,
   Moon,
+  RefreshCw,
   Send,
   ShieldCheck,
   Sparkles,
@@ -42,12 +44,20 @@ import {
 } from '../engine/aiClient';
 import {
   EXTENSION_ACCOUNT_STORAGE_KEY,
+  EXTENSION_TOKEN_STORAGE_KEY,
   ExtensionAccountProfile,
   getStoredExtensionAccount,
+  getStoredExtensionToken,
   openWebAppPage,
   saveExtensionAccount,
+  saveExtensionToken,
 } from '../engine/extensionAuth';
+import { fetchBillingStatus } from '../engine/billingClient';
 import { QuotaActionKind } from '../engine/deviceId';
+import {
+  SUBSCRIPTION_REQUIRED_EVENT,
+  SubscriptionRequiredDetail,
+} from '../types/billing';
 import {
   LINKGUARD_SHORTCUTS,
   formatShortcutKeys,
@@ -81,6 +91,7 @@ interface PopupAppProps {
     isSignedIn: boolean;
     remainingFreeUses: number;
     freeLimit: number;
+    hasProAccess?: boolean;
     displayName?: string | null;
     email?: string | null;
     photoURL?: string | null;
@@ -88,6 +99,7 @@ interface PopupAppProps {
     rulesCount?: number;
     onSignInClick: () => void;
     onSignOutClick?: () => void;
+    onUpgradeClick?: () => void;
   };
   onOpenFullRules?: () => void;
   onOpenImportDefaults?: () => void;
@@ -230,10 +242,14 @@ export function PopupApp({
   const [aiBrief, setAiBrief] = useState<AiSiteBrief | null>(null);
   const [aiBriefLoading, setAiBriefLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [aiLockedMessage, setAiLockedMessage] = useState<string | null>(null);
   const [chatQuestion, setChatQuestion] = useState('');
   const [chatTurns, setChatTurns] = useState<AiChatTurn[]>([]);
   const [chatStreaming, setChatStreaming] = useState(false);
   const [extAccount, setExtAccount] = useState<ExtensionAccountProfile | null>(null);
+  const [extHasToken, setExtHasToken] = useState(false);
+  const [extProVerified, setExtProVerified] = useState<boolean | null>(null);
+  const [extProChecking, setExtProChecking] = useState(false);
   const [apiBase, setApiBase] = useState<string | null>(() => getOptionalApiBase());
   const [serverUrlDraft, setServerUrlDraft] = useState('');
   const [serverUrlError, setServerUrlError] = useState<string | null>(null);
@@ -249,8 +265,19 @@ export function PopupApp({
       setApiBase(getOptionalApiBase());
     });
     const onApiBaseChange = () => setApiBase(getOptionalApiBase());
+    const onSubRequired = (evt: Event) => {
+      const detail = (evt as CustomEvent<SubscriptionRequiredDetail>).detail;
+      setAiLockedMessage(
+        detail?.message || 'An active LinkGuard Pro subscription is required for AI features.'
+      );
+      setAiError(null);
+    };
     window.addEventListener(API_BASE_CHANGED_EVENT, onApiBaseChange);
-    return () => window.removeEventListener(API_BASE_CHANGED_EVENT, onApiBaseChange);
+    window.addEventListener(SUBSCRIPTION_REQUIRED_EVENT, onSubRequired);
+    return () => {
+      window.removeEventListener(API_BASE_CHANGED_EVENT, onApiBaseChange);
+      window.removeEventListener(SUBSCRIPTION_REQUIRED_EVENT, onSubRequired);
+    };
   }, []);
 
   const effectiveDarkMode = isControlled
@@ -299,21 +326,69 @@ export function PopupApp({
     getRiskHeatmapData().then(setHeatmapData);
   }, []);
 
-  // Load & subscribe to synced web-app account profile in standalone extension mode
+  const refreshExtensionProStatus = async (showFeedback = false) => {
+    if (!isStandaloneExtension || accountStatus) return;
+    setExtProChecking(true);
+    try {
+      const [acct, token] = await Promise.all([
+        getStoredExtensionAccount(),
+        getStoredExtensionToken(),
+      ]);
+      setExtAccount(acct);
+      setExtHasToken(Boolean(token));
+      if (!token) {
+        setExtProVerified(false);
+        if (showFeedback) showNotice('Sign in on web app to connect AI');
+        return;
+      }
+      if (getOptionalApiBase() === null) {
+        setExtProVerified(null);
+        if (showFeedback) showNotice('Connect AI server URL first');
+        return;
+      }
+      const status = await fetchBillingStatus();
+      const active = Boolean(status?.subscription?.active);
+      setExtProVerified(active);
+      if (active) {
+        setAiLockedMessage(null);
+        setAiError(null);
+      }
+      if (showFeedback) {
+        showNotice(active ? 'Pro Active — AI unlocked' : 'LinkGuard Pro required for AI');
+      }
+    } finally {
+      setExtProChecking(false);
+    }
+  };
+
+  // Load & subscribe to synced web-app account profile + extension AI session token
   useEffect(() => {
     if (!isStandaloneExtension || accountStatus) return;
-    getStoredExtensionAccount().then(setExtAccount);
+    void refreshExtensionProStatus(false);
     if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
       const listener = (changes: Record<string, { newValue?: unknown }>, area: string) => {
         if (area === 'local' && changes[EXTENSION_ACCOUNT_STORAGE_KEY]) {
           const next = changes[EXTENSION_ACCOUNT_STORAGE_KEY].newValue;
           setExtAccount(next && typeof next === 'object' ? (next as ExtensionAccountProfile) : null);
         }
+        if (area === 'local' && changes[EXTENSION_TOKEN_STORAGE_KEY]) {
+          void refreshExtensionProStatus(false);
+        }
       };
       chrome.storage.onChanged.addListener(listener);
       return () => chrome.storage.onChanged.removeListener(listener);
     }
-  }, [isStandaloneExtension, accountStatus]);
+  }, [isStandaloneExtension, accountStatus, apiBase]);
+
+  const effectiveHasPro = accountStatus
+    ? Boolean(accountStatus.hasProAccess)
+    : Boolean(extProVerified ?? (extHasToken && extAccount?.hasProAccess));
+
+  useEffect(() => {
+    if (effectiveHasPro && aiLockedMessage) {
+      setAiLockedMessage(null);
+    }
+  }, [effectiveHasPro, aiLockedMessage]);
 
   const effectiveAccountStatus: PopupAppProps['accountStatus'] =
     accountStatus ??
@@ -322,18 +397,23 @@ export function PopupApp({
           isSignedIn: Boolean(extAccount),
           remainingFreeUses: 0,
           freeLimit: 0,
+          hasProAccess: effectiveHasPro,
           displayName: extAccount?.displayName,
           email: extAccount?.email,
           photoURL: extAccount?.photoURL,
           totalScans: extAccount?.totalScans,
           rulesCount: extAccount?.rulesCount ?? settings.allowList.length + settings.blockList.length,
           onSignInClick: () => openWebAppPage('/?from=extension'),
+          onUpgradeClick: () => openWebAppPage('/?upgrade=pro'),
           onSignOutClick: () => {
             setExtAccount(null);
+            setExtHasToken(false);
+            setExtProVerified(false);
             if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
               chrome.runtime.sendMessage({ type: 'LG_SIGN_OUT_ACCOUNT' }).catch(() => {});
             } else {
               void saveExtensionAccount(null);
+              void saveExtensionToken(null);
             }
             showNotice('Signed out from extension');
           },
@@ -706,6 +786,7 @@ export function PopupApp({
     setActiveTab('ai');
     setAiBriefLoading(true);
     setAiError(null);
+    setAiLockedMessage(null);
     try {
       const brief = await requestAiSiteBrief(assessment);
       setAiBrief(brief);
@@ -1065,7 +1146,17 @@ export function PopupApp({
               <div className="flex items-center justify-between gap-2">
                 <div className="inline-flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase text-indigo-700 dark:text-indigo-300">
                   <Sparkles className="w-3.5 h-3.5" />
-                  LinkGuard AI Brief
+                  <span>LinkGuard AI Brief</span>
+                  <span
+                    className={`inline-flex items-center gap-0.5 px-1 py-[1px] text-[8px] font-bold uppercase leading-none ${
+                      effectiveHasPro
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-indigo-600 text-white'
+                    }`}
+                  >
+                    <Crown className="w-2 h-2" />
+                    {effectiveHasPro ? 'Pro Active' : 'Pro'}
+                  </span>
                 </div>
                 <button
                   type="button"
@@ -1156,13 +1247,84 @@ export function PopupApp({
                 </div>
               )}
 
-              {aiError && (
+              {apiBase !== null && !effectiveHasPro && !aiBrief && (
+                <div className="border border-indigo-400 dark:border-sky-400/60 bg-white dark:bg-slate-900/90 px-2.5 py-2.5 space-y-2 text-[11px] leading-snug">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase text-indigo-700 dark:text-sky-300">
+                      <Crown className="w-3.5 h-3.5 shrink-0" />
+                      LinkGuard Pro Required
+                    </div>
+                    {isStandaloneExtension && !accountStatus && (
+                      <button
+                        type="button"
+                        onClick={() => void refreshExtensionProStatus(true)}
+                        disabled={extProChecking}
+                        className="inline-flex items-center gap-1 font-mono text-[9px] font-bold uppercase text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-sky-400 cursor-pointer disabled:opacity-50"
+                        title="Refresh Pro status from server"
+                      >
+                        <RefreshCw className={`w-2.5 h-2.5 ${extProChecking ? 'animate-spin' : ''}`} />
+                        Refresh
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-slate-700 dark:text-slate-300">
+                    {aiLockedMessage ||
+                      (!effectiveAccountStatus?.isSignedIn || (isStandaloneExtension && !accountStatus && !extHasToken)
+                        ? 'Core scanning stays free. Sign in on the LinkGuard web app with a Pro subscription to sync AI access here.'
+                        : 'Core scanning stays free. Upgrade to LinkGuard Pro on the web app to unlock AI threat briefs and advisor chat here.')}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!effectiveAccountStatus?.isSignedIn && effectiveAccountStatus?.onSignInClick) {
+                        effectiveAccountStatus.onSignInClick();
+                        return;
+                      }
+                      if (effectiveAccountStatus?.onUpgradeClick) {
+                        effectiveAccountStatus.onUpgradeClick();
+                        return;
+                      }
+                      openWebAppPage('/?upgrade=pro');
+                    }}
+                    className="w-full inline-flex items-center justify-center gap-1.5 bg-indigo-600 hover:bg-indigo-500 text-white py-1.5 px-2.5 font-mono text-[10px] font-bold uppercase cursor-pointer transition-colors"
+                  >
+                    <Crown className="w-3 h-3" />
+                    {!effectiveAccountStatus?.isSignedIn ? 'Sign In on Web App' : 'Upgrade on Web App'}
+                  </button>
+                </div>
+              )}
+
+              {aiLockedMessage && effectiveHasPro && (
+                <div className="border border-indigo-400 dark:border-sky-400/60 bg-white dark:bg-slate-900/90 px-2.5 py-2.5 space-y-2 text-[11px] leading-snug">
+                  <div className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase text-indigo-700 dark:text-sky-300">
+                    <Crown className="w-3.5 h-3.5 shrink-0" />
+                    LinkGuard Pro Required
+                  </div>
+                  <p className="text-slate-700 dark:text-slate-300">{aiLockedMessage}</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (effectiveAccountStatus?.onUpgradeClick) {
+                        effectiveAccountStatus.onUpgradeClick();
+                      } else {
+                        openWebAppPage('/?upgrade=pro');
+                      }
+                    }}
+                    className="w-full inline-flex items-center justify-center gap-1.5 bg-indigo-600 hover:bg-indigo-500 text-white py-1.5 px-2.5 font-mono text-[10px] font-bold uppercase cursor-pointer transition-colors"
+                  >
+                    <Crown className="w-3 h-3" />
+                    Upgrade on Web App
+                  </button>
+                </div>
+              )}
+
+              {aiError && !aiLockedMessage && (
                 <p className="text-[11px] text-rose-700 dark:text-rose-300 font-medium leading-snug">
                   {aiError}
                 </p>
               )}
 
-              {!aiBrief && !aiBriefLoading && !aiError && apiBase !== null && (
+              {!aiBrief && !aiBriefLoading && !aiError && apiBase !== null && effectiveHasPro && (
                 <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
                   {previewEmpty ? (
                     'Enter or scan a URL first to get a plain-English verdict, brand check, and next step.'
@@ -1499,9 +1661,16 @@ export function PopupApp({
                     <span className="text-[11px] font-bold text-slate-950 dark:text-white truncate">
                       {effectiveAccountStatus.displayName || 'Signed in'}
                     </span>
-                    <span className="border border-emerald-400 bg-emerald-100 text-emerald-900 dark:bg-emerald-500/20 dark:text-emerald-300 dark:border-emerald-500/40 px-1 font-mono text-[8px] font-bold uppercase shrink-0">
-                      Synced
-                    </span>
+                    {effectiveAccountStatus.hasProAccess ? (
+                      <span className="border border-indigo-500 bg-indigo-600 text-white px-1 font-mono text-[8px] font-bold uppercase shrink-0 inline-flex items-center gap-0.5">
+                        <Crown className="w-2 h-2" />
+                        Pro
+                      </span>
+                    ) : (
+                      <span className="border border-emerald-400 bg-emerald-100 text-emerald-900 dark:bg-emerald-500/20 dark:text-emerald-300 dark:border-emerald-500/40 px-1 font-mono text-[8px] font-bold uppercase shrink-0">
+                        Synced
+                      </span>
+                    )}
                   </div>
                   <div className="font-mono text-[9px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
                     {effectiveAccountStatus.email ? `${effectiveAccountStatus.email}` : 'Unlimited scans'}
@@ -1515,11 +1684,20 @@ export function PopupApp({
                 </div>
               </div>
               <div className="flex items-center gap-2 shrink-0">
+                {!effectiveAccountStatus.hasProAccess && effectiveAccountStatus.onUpgradeClick && (
+                  <button
+                    type="button"
+                    onClick={effectiveAccountStatus.onUpgradeClick}
+                    className="font-mono text-[9px] font-bold uppercase text-indigo-600 dark:text-sky-400 hover:underline cursor-pointer"
+                  >
+                    Upgrade
+                  </button>
+                )}
                 {isStandaloneExtension && !accountStatus && (
                   <button
                     type="button"
                     onClick={() => openWebAppPage('/')}
-                    className="font-mono text-[9px] font-bold uppercase text-indigo-600 dark:text-sky-400 hover:underline cursor-pointer"
+                    className="font-mono text-[9px] font-bold uppercase text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-sky-400 hover:underline cursor-pointer"
                   >
                     App
                   </button>

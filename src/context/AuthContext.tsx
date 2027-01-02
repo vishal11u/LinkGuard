@@ -13,6 +13,12 @@ import {
   QuotaUpdatedDetail,
   buildDeviceHeaders,
 } from '../engine/deviceId';
+import {
+  BillingStatusResponse,
+  SUBSCRIPTION_REQUIRED_EVENT,
+  SubscriptionRequiredDetail,
+} from '../types/billing';
+import { fetchBillingStatus } from '../engine/billingClient';
 
 export const FREE_USAGE_LIMIT = 5;
 const GUEST_USAGE_KEY = 'lg_guest_usage_count_v1';
@@ -48,6 +54,14 @@ interface AuthContextValue {
   loginReason: string | null;
   authError: string | null;
   signingIn: boolean;
+  billingStatus: BillingStatusResponse | null;
+  billingLoading: boolean;
+  hasProAccess: boolean;
+  paywallOpen: boolean;
+  paywallReason: string | null;
+  openPaywall: (reason?: string) => void;
+  closePaywall: () => void;
+  refreshBillingStatus: (overrideUser?: User | null) => Promise<BillingStatusResponse | null>;
   openLoginModal: (reason?: string) => void;
   closeLoginModal: () => void;
   refreshQuota: () => Promise<number>;
@@ -66,6 +80,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [loginReason, setLoginReason] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState(false);
+  const [billingStatus, setBillingStatus] = useState<BillingStatusResponse | null>(null);
+  const [billingLoading, setBillingLoading] = useState(false);
+  const [paywallOpen, setPaywallOpen] = useState(false);
+  const [paywallReason, setPaywallReason] = useState<string | null>(null);
 
   const syncUsedCount = useCallback((used: number, preferHigher = false) => {
     const normalized = Math.min(Math.max(0, Math.floor(used)), FREE_USAGE_LIMIT);
@@ -85,6 +103,31 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const closeLoginModal = useCallback(() => {
     setLoginModalOpen(false);
     setAuthError(null);
+  }, []);
+
+  const refreshBillingStatus = useCallback(async (): Promise<BillingStatusResponse | null> => {
+    setBillingLoading(true);
+    try {
+      const status = await fetchBillingStatus();
+      if (status) {
+        setBillingStatus(status);
+      }
+      return status;
+    } catch {
+      return null;
+    } finally {
+      setBillingLoading(false);
+    }
+  }, []);
+
+  const openPaywall = useCallback((reason?: string) => {
+    setPaywallReason(reason ?? null);
+    setPaywallOpen(true);
+    void refreshBillingStatus();
+  }, [refreshBillingStatus]);
+
+  const closePaywall = useCallback(() => {
+    setPaywallOpen(false);
   }, []);
 
   const buildQuotaHeaders = useCallback(async (activeUser: User | null): Promise<Record<string, string>> => {
@@ -141,12 +184,30 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setLoginModalOpen(false);
         setLoginReason(null);
         setAuthError(null);
+        void refreshBillingStatus();
       } else {
+        setBillingStatus((prev) =>
+          prev
+            ? {
+                ...prev,
+                signedIn: false,
+                subscription: {
+                  status: 'none',
+                  active: false,
+                  interval: null,
+                  currentPeriodEnd: null,
+                  cancelAtPeriodEnd: false,
+                  hasCustomerPortal: false,
+                },
+              }
+            : null
+        );
+        void refreshBillingStatus();
         void refreshQuota();
       }
     });
     return unsubscribe;
-  }, [refreshQuota]);
+  }, [refreshBillingStatus, refreshQuota]);
 
   useEffect(() => {
     const onQuotaEvent = (evt: Event) => {
@@ -165,10 +226,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         );
       }
     };
+    const onSubscriptionEvent = (evt: Event) => {
+      const detail = (evt as CustomEvent<SubscriptionRequiredDetail>).detail;
+      if (!detail) return;
+      setBillingStatus((prev) =>
+        prev
+          ? {
+              ...prev,
+              subscription: { ...prev.subscription, active: false },
+            }
+          : prev
+      );
+      openPaywall(detail.message);
+    };
     window.addEventListener(QUOTA_UPDATED_EVENT, onQuotaEvent);
-    return () => window.removeEventListener(QUOTA_UPDATED_EVENT, onQuotaEvent);
-  }, [openLoginModal, syncUsedCount]);
+    window.addEventListener(SUBSCRIPTION_REQUIRED_EVENT, onSubscriptionEvent);
+    return () => {
+      window.removeEventListener(QUOTA_UPDATED_EVENT, onQuotaEvent);
+      window.removeEventListener(SUBSCRIPTION_REQUIRED_EVENT, onSubscriptionEvent);
+    };
+  }, [openLoginModal, openPaywall, syncUsedCount]);
 
+  const hasProAccess = Boolean(user && billingStatus?.subscription?.active);
   const remainingFreeUses = user
     ? Infinity
     : Math.max(0, FREE_USAGE_LIMIT - guestUsageCount);
@@ -176,22 +255,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const requireQuota = useCallback(
     async (actionLabel = 'continue scanning', kind: QuotaActionKind = 'url_scan'): Promise<boolean> => {
+      // Every AI action requires a verified signed-in account with an active paid Pro subscription.
+      if (AI_ACTIONS.has(kind)) {
+        if (!user) {
+          openPaywall(`Subscribe to LinkGuard Pro to ${actionLabel}. Sign in with Google to continue.`);
+          return false;
+        }
+        if (hasProAccess) return true;
+        const fresh = await refreshBillingStatus();
+        if (fresh?.subscription?.active) {
+          return true;
+        }
+        openPaywall(`An active LinkGuard Pro subscription is required to ${actionLabel}.`);
+        return false;
+      }
+
       if (user) return true;
 
       const limitMessage = `You have used all ${FREE_USAGE_LIMIT} free checks on this device or browser. Sign in with Google to ${actionLabel} with unlimited scans and cloud history.`;
       const base = getOptionalApiBase();
-
-      // AI endpoints enforce and increment the exact same server quota atomically;
-      // check status here so we do not double-charge a guest check.
-      if (AI_ACTIONS.has(kind)) {
-        const used = base !== null ? await refreshQuota() : readGuestUsageCache();
-        if (used >= FREE_USAGE_LIMIT) {
-          syncUsedCount(FREE_USAGE_LIMIT, false);
-          openLoginModal(limitMessage);
-          return false;
-        }
-        return true;
-      }
 
       if (base !== null) {
         try {
@@ -233,7 +315,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       syncUsedCount(current + 1, false);
       return true;
     },
-    [user, buildQuotaHeaders, openLoginModal, refreshQuota, syncUsedCount]
+    [user, hasProAccess, buildQuotaHeaders, openLoginModal, openPaywall, refreshBillingStatus, syncUsedCount]
   );
 
   const signInWithGoogle = useCallback(async (): Promise<User | null> => {
@@ -279,6 +361,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         loginReason,
         authError,
         signingIn,
+        billingStatus,
+        billingLoading,
+        hasProAccess,
+        paywallOpen,
+        paywallReason,
+        openPaywall,
+        closePaywall,
+        refreshBillingStatus,
         openLoginModal,
         closeLoginModal,
         refreshQuota,

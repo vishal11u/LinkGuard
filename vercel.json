@@ -1,0 +1,6 @@
+{
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": "/api/index?__lg_path=$1" },
+    { "source": "/((?!api/).*)", "destination": "/index.html" }
+  ]
+}

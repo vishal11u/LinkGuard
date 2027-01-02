@@ -11,7 +11,9 @@ import {
 import {
   ExtensionAccountProfile,
   isTrustedWebAppOrigin,
+  isValidExtensionToken,
   saveExtensionAccount,
+  saveExtensionToken,
 } from '../engine/extensionAuth';
 import { compileBlockListDnrRules } from '../engine/dnrRules';
 import {
@@ -715,6 +717,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
         if (!message.account || typeof message.account !== 'object') {
           await saveExtensionAccount(null);
+          await saveExtensionToken(null);
           sendResponse({ ok: true, signedIn: false });
           return;
         }
@@ -736,9 +739,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             typeof raw.rulesCount === 'number' && Number.isFinite(raw.rulesCount)
               ? Math.max(0, Math.floor(raw.rulesCount))
               : undefined,
+          hasProAccess: Boolean(raw.hasProAccess),
           syncedAt: Date.now(),
         };
         await saveExtensionAccount(account);
+        if (message.extensionToken === null) {
+          await saveExtensionToken(null);
+        } else if (isValidExtensionToken(message.extensionToken)) {
+          await saveExtensionToken(message.extensionToken);
+        }
 
         if (message.settings && typeof message.settings === 'object') {
           const s = message.settings as Record<string, unknown>;
@@ -786,6 +795,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
       case 'LG_SIGN_OUT_ACCOUNT': {
         await saveExtensionAccount(null);
+        await saveExtensionToken(null);
         sendResponse({ ok: true });
         return;
       }

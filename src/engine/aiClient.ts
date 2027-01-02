@@ -8,6 +8,8 @@ import {
 } from '../types/ai';
 import { RiskAssessment } from '../types/linkguard';
 import { buildDeviceHeaders, emitQuotaUpdated } from './deviceId';
+import { emitSubscriptionRequired } from './billingClient';
+import { getStoredExtensionToken } from './extensionAuth';
 
 export const API_BASE_STORAGE_KEY = 'lg_api_base_url';
 export const API_BASE_CHANGED_EVENT = 'lg-api-base-changed';
@@ -152,9 +154,19 @@ async function buildAiHeaders(): Promise<Record<string, string>> {
     const token = await auth.currentUser?.getIdToken();
     if (token) {
       headers.Authorization = `Bearer ${token}`;
+    } else if (isExtensionOrigin()) {
+      const extToken = await getStoredExtensionToken();
+      if (extToken) {
+        headers.Authorization = `Bearer ${extToken}`;
+      }
     }
   } catch {
-    // proceed as guest if token retrieval fails
+    if (isExtensionOrigin()) {
+      const extToken = await getStoredExtensionToken();
+      if (extToken) {
+        headers.Authorization = `Bearer ${extToken}`;
+      }
+    }
   }
   return headers;
 }
@@ -169,6 +181,24 @@ function syncQuotaHeader(res: Response): void {
 }
 
 function handleQuotaError(res: Response, data: any): void {
+  if (data?.code === 'SUBSCRIPTION_REQUIRED') {
+    emitSubscriptionRequired({
+      code: 'SUBSCRIPTION_REQUIRED',
+      message:
+        data?.error ||
+        'An active LinkGuard Pro subscription is required to use AI features.',
+    });
+    return;
+  }
+  if (res.status === 401 && data?.code === 'AUTH_REQUIRED') {
+    emitSubscriptionRequired({
+      code: 'AUTH_REQUIRED',
+      message:
+        data?.error ||
+        'Sign in with Google and subscribe to LinkGuard Pro to use AI features.',
+    });
+    return;
+  }
   if (res.status === 402 || data?.code === 'GUEST_QUOTA_EXCEEDED') {
     emitQuotaUpdated({
       remaining: 0,

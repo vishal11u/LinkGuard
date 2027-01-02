@@ -75,6 +75,7 @@ import { PopupApp } from './popup/PopupApp';
 import { WarningView } from './warning/WarningView';
 import { MessageScanner } from './components/MessageScanner';
 import { AuthGateModal } from './components/AuthGateModal';
+import { SubscriptionModal } from './components/SubscriptionModal';
 import { HistoryLogsView } from './components/HistoryLogsView';
 import { HowToUseView } from './components/HowToUseView';
 import { DomainRulesManager } from './components/DomainRulesManager';
@@ -87,6 +88,11 @@ import { PrivacyPolicyView } from './components/PrivacyPolicyView';
 import { TermsView } from './components/TermsView';
 import { NotFoundView } from './components/NotFoundView';
 import { useAuth } from './context/AuthContext';
+import {
+  createPortalSession,
+  requestExtensionToken,
+  verifyCheckoutReturn,
+} from './engine/billingClient';
 import {
   ActiveFilters,
   DEFAULT_ACTIVE_FILTERS,
@@ -131,6 +137,9 @@ export default function App() {
     authReady,
     remainingFreeUses,
     freeLimit,
+    hasProAccess,
+    openPaywall,
+    refreshBillingStatus,
     openLoginModal,
     requireQuota,
     signOutUser,
@@ -169,6 +178,20 @@ export default function App() {
   const [lastTrapId, setLastTrapId] = useState<string | null>(null);
   const popupContainerRef = useRef<HTMLDivElement | null>(null);
   const shortcutToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const extTokenCacheRef = useRef<{ uid: string; token: string; expiresAt: number } | null>(null);
+
+  const ensureExtensionToken = async (uid: string): Promise<string | null> => {
+    const cached = extTokenCacheRef.current;
+    if (cached && cached.uid === uid && cached.expiresAt - Date.now() > 60 * 60_000) {
+      return cached.token;
+    }
+    const issued = await requestExtensionToken();
+    if (issued) {
+      extTokenCacheRef.current = { uid, token: issued.token, expiresAt: issued.expiresAt };
+      return issued.token;
+    }
+    return null;
+  };
 
   const handleSpotlightMove = (event: React.PointerEvent<HTMLElement>) => {
     const rect = event.currentTarget.getBoundingClientRect();
@@ -256,6 +279,78 @@ export default function App() {
     }
   }, [authReady, user, location.search, openLoginModal]);
 
+  // Handle ?upgrade=pro and Dodo Payments return params (?billing=return&subscription_id=...&status=...)
+  const billingParamHandledRef = useRef<string>('');
+  useEffect(() => {
+    if (!authReady) return;
+    const params = new URLSearchParams(location.search);
+    const upgradeParam = params.get('upgrade');
+    const billingParam = params.get('billing');
+    const subscriptionId = params.get('subscription_id');
+    const statusParam = params.get('status');
+    const signature = `${upgradeParam ?? ''}|${billingParam ?? ''}|${subscriptionId ?? ''}|${statusParam ?? ''}|${user?.uid ?? ''}`;
+
+    if (!upgradeParam && !billingParam) return;
+    if (billingParamHandledRef.current === signature) return;
+
+    if (upgradeParam === 'pro') {
+      billingParamHandledRef.current = signature;
+      openPaywall('Upgrade to LinkGuard Pro to unlock AI threat briefs, scam message scans, and promo scripts.');
+      params.delete('upgrade');
+      const nextSearch = params.toString();
+      navigate({ pathname: location.pathname, search: nextSearch ? `?${nextSearch}` : '' }, { replace: true });
+      return;
+    }
+
+    if (billingParam === 'canceled' || statusParam === 'cancelled' || statusParam === 'failed') {
+      billingParamHandledRef.current = signature;
+      showShortcutToast('Checkout was not completed — no charge was made.');
+      params.delete('billing');
+      params.delete('subscription_id');
+      params.delete('payment_id');
+      params.delete('status');
+      const nextSearch = params.toString();
+      navigate({ pathname: location.pathname, search: nextSearch ? `?${nextSearch}` : '' }, { replace: true });
+      return;
+    }
+
+    if (billingParam === 'return' || billingParam === 'success') {
+      if (!user) return;
+      billingParamHandledRef.current = signature;
+      void (async () => {
+        try {
+          if (subscriptionId) {
+            await verifyCheckoutReturn(subscriptionId);
+          }
+          const updated = await refreshBillingStatus();
+          if (updated?.subscription?.active) {
+            showShortcutToast('LinkGuard Pro activated! AI features are unlocked.');
+          } else {
+            showShortcutToast('Payment received — confirming Pro access...');
+          }
+        } catch (err: any) {
+          showShortcutToast(err?.message || 'Could not confirm checkout yet.');
+        } finally {
+          params.delete('billing');
+          params.delete('subscription_id');
+          params.delete('payment_id');
+          params.delete('status');
+          const nextSearch = params.toString();
+          navigate({ pathname: location.pathname, search: nextSearch ? `?${nextSearch}` : '' }, { replace: true });
+        }
+      })();
+    }
+  }, [authReady, user, location.pathname, location.search, navigate, openPaywall, refreshBillingStatus]);
+
+  const handleManageBillingClick = async () => {
+    try {
+      const url = await createPortalSession();
+      window.location.assign(url);
+    } catch {
+      openPaywall();
+    }
+  };
+
   // Load user's cloud profile, preferences, filters, history & logs after Firebase Auth settles
   useEffect(() => {
     if (!authReady) return;
@@ -263,7 +358,8 @@ export default function App() {
       setCloudScanHistory([]);
       setCloudLogs([]);
       setCloudTotalScans(0);
-      broadcastAccountToExtension(null);
+      extTokenCacheRef.current = null;
+      broadcastAccountToExtension(null, undefined, null);
       return;
     }
 
@@ -316,7 +412,9 @@ export default function App() {
         setCloudScanHistory(historyRows);
         setCloudLogs(logRows);
 
-        // Sync non-sensitive profile & rules to the Chrome extension if installed
+        // Sync profile display info, Pro status badge, rules, and short-lived extension token
+        const extToken = await ensureExtensionToken(user.uid);
+        if (cancelled) return;
         broadcastAccountToExtension(
           {
             displayName: user.displayName ?? null,
@@ -324,6 +422,7 @@ export default function App() {
             photoURL: user.photoURL ?? null,
             totalScans: profile.totalScans ?? 0,
             rulesCount: mergedSettings.allowList.length + mergedSettings.blockList.length,
+            hasProAccess,
             syncedAt: Date.now(),
           },
           {
@@ -336,7 +435,8 @@ export default function App() {
             allowList: mergedSettings.allowList,
             blockList: mergedSettings.blockList,
             theme: mergedSettings.theme,
-          }
+          },
+          extToken ?? undefined
         );
       } catch (err) {
         console.error('Failed to sync cloud profile:', err);
@@ -350,16 +450,13 @@ export default function App() {
     };
   }, [authReady, user?.uid]);
 
-  // Respond when the Chrome extension content script asks for current account state after load
+  // Re-sync extension whenever Pro subscription status or signed-in profile settles
   useEffect(() => {
-    if (!authReady || cloudLoading) return;
-    const onMessage = (event: MessageEvent) => {
-      if (event.source !== window || event.origin !== window.location.origin) return;
-      if (event.data?.source !== WEB_APP_SYNC_CHANNEL || event.data?.type !== 'LG_REQUEST_SYNC') return;
-      if (!user) {
-        broadcastAccountToExtension(null);
-        return;
-      }
+    if (!authReady || cloudLoading || !user) return;
+    let cancelled = false;
+    void (async () => {
+      const extToken = await ensureExtensionToken(user.uid);
+      if (cancelled) return;
       broadcastAccountToExtension(
         {
           displayName: user.displayName ?? null,
@@ -367,24 +464,59 @@ export default function App() {
           photoURL: user.photoURL ?? null,
           totalScans: cloudTotalScans,
           rulesCount: settings.allowList.length + settings.blockList.length,
+          hasProAccess,
           syncedAt: Date.now(),
         },
-        {
-          enabled: settings.enabled,
-          sensitivity: settings.sensitivity,
-          rdapLookupEnabled: settings.rdapLookupEnabled,
-          neutralizeClickjack: settings.neutralizeClickjack,
-          notificationsEnabled: settings.notificationsEnabled,
-          autoBlockHighRisk: settings.autoBlockHighRisk,
-          allowList: settings.allowList,
-          blockList: settings.blockList,
-          theme: settings.theme,
-        }
+        undefined,
+        extToken ?? undefined
       );
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, cloudLoading, user?.uid, hasProAccess]);
+
+  // Respond when the Chrome extension content script asks for current account state after load
+  useEffect(() => {
+    if (!authReady || cloudLoading) return;
+    const onMessage = (event: MessageEvent) => {
+      if (event.source !== window || event.origin !== window.location.origin) return;
+      if (event.data?.source !== WEB_APP_SYNC_CHANNEL || event.data?.type !== 'LG_REQUEST_SYNC') return;
+      if (!user) {
+        extTokenCacheRef.current = null;
+        broadcastAccountToExtension(null, undefined, null);
+        return;
+      }
+      void (async () => {
+        const extToken = await ensureExtensionToken(user.uid);
+        broadcastAccountToExtension(
+          {
+            displayName: user.displayName ?? null,
+            email: user.email ?? null,
+            photoURL: user.photoURL ?? null,
+            totalScans: cloudTotalScans,
+            rulesCount: settings.allowList.length + settings.blockList.length,
+            hasProAccess,
+            syncedAt: Date.now(),
+          },
+          {
+            enabled: settings.enabled,
+            sensitivity: settings.sensitivity,
+            rdapLookupEnabled: settings.rdapLookupEnabled,
+            neutralizeClickjack: settings.neutralizeClickjack,
+            notificationsEnabled: settings.notificationsEnabled,
+            autoBlockHighRisk: settings.autoBlockHighRisk,
+            allowList: settings.allowList,
+            blockList: settings.blockList,
+            theme: settings.theme,
+          },
+          extToken ?? undefined
+        );
+      })();
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [authReady, cloudLoading, user, cloudTotalScans, settings]);
+  }, [authReady, cloudLoading, user, cloudTotalScans, settings, hasProAccess]);
 
   const persistScan = async (entry: NewScanHistoryInput) => {
     if (!user) return;
@@ -452,6 +584,7 @@ export default function App() {
             photoURL: user.photoURL ?? null,
             totalScans: cloudTotalScans,
             rulesCount: next.allowList.length + next.blockList.length,
+            hasProAccess,
             syncedAt: Date.now(),
           },
           {
@@ -1066,6 +1199,9 @@ export default function App() {
         rulesCount={settings.blockList.length + settings.allowList.length}
         historyCount={cloudScanHistory.length}
         user={user}
+        hasProAccess={hasProAccess}
+        onOpenUpgrade={() => openPaywall()}
+        onManageBilling={handleManageBillingClick}
         onToggleTheme={toggleTheme}
         onSignIn={() => openLoginModal()}
         onSignOut={signOutUser}
@@ -1089,16 +1225,26 @@ export default function App() {
                   <span>Manifest V3</span>
                   <span aria-hidden="true">·</span>
                   {user ? (
-                    <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-                      Unlimited · Synced ({cloudTotalScans} saved)
-                    </span>
+                    hasProAccess ? (
+                      <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                        Pro Active · AI Unlocked ({cloudTotalScans} saved)
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => openPaywall()}
+                        className="font-semibold text-indigo-700 dark:text-sky-400 hover:underline cursor-pointer"
+                      >
+                        Free Core · AI Requires Pro ({cloudTotalScans} saved)
+                      </button>
+                    )
                   ) : (
                     <button
                       type="button"
                       onClick={() => openLoginModal()}
                       className="font-semibold text-sky-700 dark:text-sky-400 hover:underline cursor-pointer tabular-nums"
                     >
-                      {remainingFreeUses}/{freeLimit} free checks left
+                      {remainingFreeUses}/{freeLimit} free core checks · AI Requires Pro
                     </button>
                   )}
                 </div>
@@ -1492,6 +1638,7 @@ export default function App() {
                   isSignedIn: Boolean(user),
                   remainingFreeUses,
                   freeLimit,
+                  hasProAccess,
                   displayName: user?.displayName,
                   email: user?.email,
                   photoURL: user?.photoURL,
@@ -1499,6 +1646,7 @@ export default function App() {
                   rulesCount: settings.allowList.length + settings.blockList.length,
                   onSignInClick: () => openLoginModal(),
                   onSignOutClick: signOutUser,
+                  onUpgradeClick: () => openPaywall(),
                 }}
                 onPreviewSettingsChange={handleSettingsChange}
                 onPreviewTrust={handleTrust}
@@ -1895,7 +2043,16 @@ export default function App() {
               {user ? (
                 <>
                   <li className="text-emerald-700 dark:text-emerald-400 font-semibold">
-                    Cloud Sync Active
+                    {hasProAccess ? 'LinkGuard Pro Active' : 'Cloud Sync Active'}
+                  </li>
+                  <li>
+                    <button
+                      type="button"
+                      onClick={() => (hasProAccess ? void handleManageBillingClick() : openPaywall())}
+                      className="font-bold text-indigo-700 dark:text-sky-400 hover:underline cursor-pointer"
+                    >
+                      {hasProAccess ? 'Manage Billing' : 'Upgrade to Pro AI'}
+                    </button>
                   </li>
                   <li>
                     <button type="button" onClick={signOutUser} className="hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer">
@@ -1929,6 +2086,7 @@ export default function App() {
       </footer>
 
       <AuthGateModal />
+      <SubscriptionModal />
       <ImportDefaultsModal
         open={importModalOpen}
         onClose={() => setImportModalOpen(false)}

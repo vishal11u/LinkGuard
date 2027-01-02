@@ -68,7 +68,7 @@ export function AuthGateModal() {
 
           <ul className="space-y-2 border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 p-3.5 text-xs text-slate-700 dark:text-slate-300">
             {[
-              'Unlimited URL scans, AI briefs, and message checks',
+              'Unlimited core URL scans, DOM trap checks & QR scans',
               'Private scan history and runtime security logs',
               'Saved filters, 7-day heatmap telemetry, and Allow/Block lists',
               'Instant cross-session sync scoped strictly to your account',

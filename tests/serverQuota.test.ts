@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -9,7 +10,10 @@ import {
   isOriginAllowedForCors,
   loadOrCreateGuestSecret,
   resetQuotaStateForTests,
+  signExtensionToken,
   signGuestId,
+  verifyDodoWebhookSignature,
+  verifyExtensionToken,
   verifyGuestCookie,
 } from '../server';
 
@@ -65,7 +69,7 @@ function fakeDeviceHeaders(idSuffix: string, fpChar: string): Record<string, str
   };
 }
 
-describe('Server Guest Quota, Auth & Secret Safeguards', () => {
+describe('Server Quota, AI Subscription Paywall & Dodo Webhook Safeguards', () => {
   afterEach(() => {
     resetQuotaStateForTests();
   });
@@ -95,133 +99,181 @@ describe('Server Guest Quota, Auth & Secret Safeguards', () => {
     assert.equal(verifyGuestCookie(signed, 'b'.repeat(64)), null);
   });
 
-  it('does not burn a guest check when AI fails, returns empty, or rejects bad input', async () => {
-    let mode: 'throw' | 'empty' | 'ok' = 'throw';
+  it('blocks unauthenticated and unsubscribed AI calls, allows active Pro subscribers', async () => {
+    const subscribedUids = new Set(['pro-user-1']);
     const app = createApiApp({
       isAiConfigured: () => true,
+      verifyUser: async (token) => {
+        if (token === 'valid-free-token') return { uid: 'free-user-1', email: 'free@example.com' };
+        if (token === 'valid-pro-token') return { uid: 'pro-user-1', email: 'pro@example.com' };
+        return null;
+      },
+      hasActiveSubscription: async (uid) => subscribedUids.has(uid),
       aiClient: {
         interactions: {
-          create: async () => {
-            if (mode === 'throw') {
-              const err: any = new Error('UNAUTHENTICATED');
-              err.status = 401;
-              throw err;
-            }
-            if (mode === 'empty') return { output_text: '' };
-            return {
-              output_text: JSON.stringify({
-                riskScore: 80,
-                verdict: 'likely_scam',
-                headline: 'Suspicious urgency',
-                summary: 'Looks like a phishing text.',
-                tacticsDetected: ['Urgency'],
-                redFlags: ['verify now'],
-                safeNextStep: 'Do not click the link.',
-              }),
-            };
-          },
+          create: async () => ({
+            output_text: JSON.stringify({
+              riskScore: 85,
+              verdict: 'likely_scam',
+              headline: 'Suspicious urgency',
+              summary: 'Looks like a phishing text.',
+              tacticsDetected: ['Urgency'],
+              redFlags: ['verify now'],
+              safeNextStep: 'Do not click the link.',
+            }),
+          }),
         },
       } as any,
     });
 
     await withServer(app, async (baseUrl) => {
-      const headers = fakeDeviceHeaders('refund-case', '1');
-
-      // 1. Validation 400 -> no charge
-      const bad = await sendJson(`${baseUrl}/api/ai/scan-message`, {
-        headers,
-        body: { message: 'hi' },
-      });
-      assert.equal(bad.status, 400);
-      assert.equal(bad.headers.get('x-linkguard-guest-remaining'), '5');
-
-      // 2. Upstream 401 error -> no charge
-      const fail = await sendJson(`${baseUrl}/api/ai/scan-message`, {
-        headers,
+      // 1. Guest without Authorization -> 401 AUTH_REQUIRED
+      const guestRes = await sendJson(`${baseUrl}/api/ai/scan-message`, {
+        headers: fakeDeviceHeaders('guest-ai', '1'),
         body: { message: 'Urgent verify your bank account now' },
       });
-      assert.equal(fail.status, 401);
-      assert.equal(fail.headers.get('x-linkguard-guest-remaining'), '5');
+      assert.equal(guestRes.status, 401);
+      assert.equal(guestRes.json.code, 'AUTH_REQUIRED');
 
-      // 3. Empty AI response (502) -> no charge
-      mode = 'empty';
-      const empty = await sendJson(`${baseUrl}/api/ai/scan-message`, {
-        headers,
+      // 2. Signed-in user without Pro subscription -> 402 SUBSCRIPTION_REQUIRED
+      const freeRes = await sendJson(`${baseUrl}/api/ai/scan-message`, {
+        headers: { Authorization: 'Bearer valid-free-token' },
         body: { message: 'Urgent verify your bank account now' },
       });
-      assert.equal(empty.status, 502);
-      assert.equal(empty.headers.get('x-linkguard-guest-remaining'), '5');
+      assert.equal(freeRes.status, 402);
+      assert.equal(freeRes.json.code, 'SUBSCRIPTION_REQUIRED');
 
-      // Confirm status is still 0 used / 5 remaining
-      const statusBefore = await sendJson(`${baseUrl}/api/quota/status`, {
-        method: 'GET',
-        headers,
-      });
-      assert.equal(statusBefore.json.used, 0);
-      assert.equal(statusBefore.json.remaining, 5);
-
-      // 4. Successful AI response -> deducts exactly 1
-      mode = 'ok';
-      const ok = await sendJson(`${baseUrl}/api/ai/scan-message`, {
-        headers,
+      // 3. Signed-in user with active Pro subscription -> 200 OK
+      const proRes = await sendJson(`${baseUrl}/api/ai/scan-message`, {
+        headers: { Authorization: 'Bearer valid-pro-token' },
         body: { message: 'Urgent verify your bank account now' },
       });
-      assert.equal(ok.status, 200);
-      assert.equal(ok.headers.get('x-linkguard-guest-remaining'), '4');
+      assert.equal(proRes.status, 200);
+      assert.equal(proRes.json.verdict, 'likely_scam');
 
-      const statusAfter = await sendJson(`${baseUrl}/api/quota/status`, {
-        method: 'GET',
-        headers,
+      // 4. All other AI routes also enforce 401/402
+      const explainGuest = await sendJson(`${baseUrl}/api/ai/explain-site`, {
+        body: { rootDomain: 'example.com' },
       });
-      assert.equal(statusAfter.json.used, 1);
-      assert.equal(statusAfter.json.remaining, 4);
+      assert.equal(explainGuest.status, 401);
+
+      const scriptFree = await sendJson(`${baseUrl}/api/ai/video-script`, {
+        headers: { Authorization: 'Bearer valid-free-token' },
+        body: { platform: 'tiktok' },
+      });
+      assert.equal(scriptFree.status, 402);
+      assert.equal(scriptFree.json.code, 'SUBSCRIPTION_REQUIRED');
     });
   });
 
-  it('commits SSE advisor quota only after the first text delta arrives', async () => {
-    let failStream = true;
+  it('streams SSE AI Advisor only for verified Pro subscribers', async () => {
     const app = createApiApp({
       isAiConfigured: () => true,
+      verifyUser: async (token) =>
+        token === 'valid-pro-token'
+          ? { uid: 'pro-sse', email: 'pro@example.com' }
+          : token === 'valid-free-token'
+          ? { uid: 'free-sse', email: 'free@example.com' }
+          : null,
+      hasActiveSubscription: async (uid) => uid === 'pro-sse',
       aiClient: {
         interactions: {
-          create: async () => {
-            if (failStream) {
-              throw new Error('Upstream stream error');
-            }
-            return (async function* () {
+          create: async () =>
+            (async function* () {
               yield { event_type: 'step.delta', delta: { type: 'text', text: 'Stay cautious.' } };
-            })();
-          },
+            })(),
         },
       } as any,
     });
 
     await withServer(app, async (baseUrl) => {
-      const headers = fakeDeviceHeaders('sse-case', '2');
-
-      const errRes = await sendJson(`${baseUrl}/api/ai/ask`, {
-        headers,
+      const freeAsk = await sendJson(`${baseUrl}/api/ai/ask`, {
+        headers: { Authorization: 'Bearer valid-free-token' },
         body: { question: 'Is this link safe?' },
       });
-      assert.equal(errRes.status, 200);
-      assert.match(errRes.text, /"type":"error"/);
-      assert.doesNotMatch(errRes.text, /"type":"quota"/);
+      assert.equal(freeAsk.status, 402);
+      assert.equal(freeAsk.json.code, 'SUBSCRIPTION_REQUIRED');
 
-      const status1 = await sendJson(`${baseUrl}/api/quota/status`, { method: 'GET', headers });
-      assert.equal(status1.json.used, 0);
-
-      failStream = false;
-      const okRes = await sendJson(`${baseUrl}/api/ai/ask`, {
-        headers,
+      const proAsk = await sendJson(`${baseUrl}/api/ai/ask`, {
+        headers: { Authorization: 'Bearer valid-pro-token' },
         body: { question: 'Is this link safe?' },
       });
-      assert.match(okRes.text, /"type":"quota","remaining":4/);
-      assert.match(okRes.text, /"type":"delta","text":"Stay cautious\."/);
-
-      const status2 = await sendJson(`${baseUrl}/api/quota/status`, { method: 'GET', headers });
-      assert.equal(status2.json.used, 1);
-      assert.equal(status2.json.remaining, 4);
+      assert.equal(proAsk.status, 200);
+      assert.match(proAsk.text, /"type":"delta","text":"Stay cautious\."/);
     });
+  });
+
+  it('verifies Dodo Standard Webhooks HMAC-SHA256 Base64 signatures and rejects tampering or replays', () => {
+    const keyBytes = crypto.randomBytes(24);
+    const secret = `whsec_${keyBytes.toString('base64')}`;
+    const webhookId = 'msg_test_0123456789';
+    const rawBody = Buffer.from(JSON.stringify({ type: 'subscription.active', data: { subscription_id: 'sub_123' } }), 'utf8');
+    const nowSec = 1_700_000_000;
+    const validSig = crypto
+      .createHmac('sha256', keyBytes)
+      .update(`${webhookId}.${nowSec}.${rawBody.toString('utf8')}`, 'utf8')
+      .digest('base64');
+
+    assert.equal(
+      verifyDodoWebhookSignature(
+        rawBody,
+        { webhookId, webhookTimestamp: String(nowSec), webhookSignature: `v1,${validSig}` },
+        secret,
+        nowSec
+      ),
+      true
+    );
+    assert.equal(
+      verifyDodoWebhookSignature(
+        Buffer.from('{"tampered":true}', 'utf8'),
+        { webhookId, webhookTimestamp: String(nowSec), webhookSignature: `v1,${validSig}` },
+        secret,
+        nowSec
+      ),
+      false
+    );
+    assert.equal(
+      verifyDodoWebhookSignature(
+        rawBody,
+        { webhookId, webhookTimestamp: String(nowSec - 600), webhookSignature: `v1,${validSig}` },
+        secret,
+        nowSec
+      ),
+      false
+    );
+    assert.equal(
+      verifyDodoWebhookSignature(
+        rawBody,
+        { webhookId, webhookTimestamp: String(nowSec), webhookSignature: `v1,${Buffer.alloc(32).toString('base64')}` },
+        secret,
+        nowSec
+      ),
+      false
+    );
+  });
+
+  it('reports unconfigured Dodo billing status cleanly without leaking secrets', async () => {
+    const prevKey = process.env.DODO_PAYMENTS_API_KEY;
+    const prevMonthly = process.env.DODO_PRODUCT_MONTHLY;
+    const prevYearly = process.env.DODO_PRODUCT_YEARLY;
+    delete process.env.DODO_PAYMENTS_API_KEY;
+    delete process.env.DODO_PRODUCT_MONTHLY;
+    delete process.env.DODO_PRODUCT_YEARLY;
+    try {
+      const app = createApiApp({ isAiConfigured: () => false });
+      await withServer(app, async (baseUrl) => {
+        const res = await sendJson(`${baseUrl}/api/billing/status`, { method: 'GET' });
+        assert.equal(res.status, 200);
+        assert.equal(res.json.configured, false);
+        assert.equal(res.json.provider, 'dodo');
+        assert.equal(res.json.subscription.active, false);
+        assert.equal('apiKey' in res.json, false);
+      });
+    } finally {
+      if (prevKey !== undefined) process.env.DODO_PAYMENTS_API_KEY = prevKey;
+      if (prevMonthly !== undefined) process.env.DODO_PRODUCT_MONTHLY = prevMonthly;
+      if (prevYearly !== undefined) process.env.DODO_PRODUCT_YEARLY = prevYearly;
+    }
   });
 
   it('keeps separate devices on the same shared IP independent (NAT fairness)', async () => {
@@ -287,5 +339,106 @@ describe('Server Guest Quota, Auth & Secret Safeguards', () => {
     assert.equal(isOriginAllowedForCors('http://localhost:3000', sameHostReq), true);
     assert.equal(isOriginAllowedForCors('https://evil.example', sameHostReq), false);
     assert.equal(isOriginAllowedForCors('chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', sameHostReq), false);
+  });
+
+  it('signs and verifies short-lived lgext_ extension tokens and rejects tampering or expiry', () => {
+    const secret = 'c'.repeat(64);
+    const nowMs = 1_700_000_000_000;
+    const issued = signExtensionToken(
+      { uid: 'ext-user-123', email: 'ext@example.com' },
+      { secret, nowMs, ttlMs: 60_000 }
+    );
+    assert.equal(issued.token.startsWith('lgext_'), true);
+    assert.deepEqual(verifyExtensionToken(issued.token, { secret, nowMs: nowMs + 10_000 }), {
+      uid: 'ext-user-123',
+      email: 'ext@example.com',
+    });
+
+    // Expired
+    assert.equal(verifyExtensionToken(issued.token, { secret, nowMs: nowMs + 60_001 }), null);
+    // Tampered signature
+    assert.equal(verifyExtensionToken(`${issued.token}x`, { secret, nowMs }), null);
+    // Wrong secret
+    assert.equal(verifyExtensionToken(issued.token, { secret: 'd'.repeat(64), nowMs }), null);
+    // Wrong prefix
+    assert.equal(verifyExtensionToken(issued.token.replace('lgext_', 'bad_'), { secret, nowMs }), null);
+  });
+
+  it('issues lgext_ tokens only from Firebase sessions and still enforces Pro on AI routes', async () => {
+    const app = createApiApp({
+      isAiConfigured: () => true,
+      verifyUser: async (token) => {
+        if (token === 'firebase-free') return { uid: 'ext-free-uid', email: 'free@example.com' };
+        if (token === 'firebase-pro') return { uid: 'ext-pro-uid', email: 'pro@example.com' };
+        return null;
+      },
+      hasActiveSubscription: async (uid) => uid === 'ext-pro-uid',
+      aiClient: {
+        interactions: {
+          create: async () => ({
+            output_text: JSON.stringify({
+              riskScore: 12,
+              verdict: 'likely_safe',
+              headline: 'Looks safe',
+              summary: 'No phishing signals.',
+              tacticsDetected: [],
+              redFlags: [],
+              safeNextStep: 'Normal caution.',
+            }),
+          }),
+        },
+      } as any,
+    });
+
+    await withServer(app, async (baseUrl) => {
+      // Unauthenticated cannot mint extension token
+      const unauth = await sendJson(`${baseUrl}/api/billing/extension-token`, { body: {} });
+      assert.equal(unauth.status, 401);
+
+      // Free user mints token, then AI call STILL returns 402 SUBSCRIPTION_REQUIRED
+      const freeMint = await sendJson(`${baseUrl}/api/billing/extension-token`, {
+        headers: { Authorization: 'Bearer firebase-free' },
+        body: {},
+      });
+      assert.equal(freeMint.status, 200);
+      assert.equal(typeof freeMint.json.token, 'string');
+      assert.equal(freeMint.json.token.startsWith('lgext_'), true);
+
+      const freeAi = await sendJson(`${baseUrl}/api/ai/scan-message`, {
+        headers: { Authorization: `Bearer ${freeMint.json.token}` },
+        body: { message: 'Hello, checking my delivery status.' },
+      });
+      assert.equal(freeAi.status, 402);
+      assert.equal(freeAi.json.code, 'SUBSCRIPTION_REQUIRED');
+
+      // Pro user mints token, AI call succeeds
+      const proMint = await sendJson(`${baseUrl}/api/billing/extension-token`, {
+        headers: { Authorization: 'Bearer firebase-pro' },
+        body: {},
+      });
+      assert.equal(proMint.status, 200);
+      const proToken = proMint.json.token as string;
+
+      const proAi = await sendJson(`${baseUrl}/api/ai/scan-message`, {
+        headers: { Authorization: `Bearer ${proToken}` },
+        body: { message: 'Hello, checking my delivery status.' },
+      });
+      assert.equal(proAi.status, 200);
+      assert.equal(proAi.json.verdict, 'likely_safe');
+
+      // Extension token CANNOT self-renew at /api/billing/extension-token
+      const renewAttempt = await sendJson(`${baseUrl}/api/billing/extension-token`, {
+        headers: { Authorization: `Bearer ${proToken}` },
+        body: {},
+      });
+      assert.equal(renewAttempt.status, 401);
+
+      // Extension token CANNOT create checkout or portal sessions
+      const checkoutAttempt = await sendJson(`${baseUrl}/api/billing/create-checkout-session`, {
+        headers: { Authorization: `Bearer ${proToken}` },
+        body: { interval: 'monthly' },
+      });
+      assert.equal(checkoutAttempt.status, 401);
+    });
   });
 });

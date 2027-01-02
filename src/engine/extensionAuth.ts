@@ -1,10 +1,22 @@
 // Shared LinkGuard web-app URL & safe extension account sync helpers.
-// Strictly avoids storing or passing auth tokens, secrets, or API keys.
+// Syncs profile display metadata and an optional short-lived lgext_ extension session token
+// (never stores Firebase refresh tokens, API keys, or billing secrets).
 
 import { LinkGuardSettings } from '../types/linkguard';
 
 export const WEB_APP_SYNC_CHANNEL = '__LINKGUARD_WEBAPP__';
 export const EXTENSION_ACCOUNT_STORAGE_KEY = 'lg_extension_account';
+export const EXTENSION_TOKEN_STORAGE_KEY = 'lg_extension_auth_token';
+const EXTENSION_TOKEN_SHAPE_RE = /^lgext_[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+
+export function isValidExtensionToken(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 20 &&
+    value.length <= 1024 &&
+    EXTENSION_TOKEN_SHAPE_RE.test(value)
+  );
+}
 
 const DEFAULT_PRODUCTION_WEB_APP_URL = 'https://link-guard-ten.vercel.app';
 
@@ -47,6 +59,7 @@ export interface ExtensionAccountProfile {
   photoURL: string | null;
   totalScans?: number;
   rulesCount?: number;
+  hasProAccess?: boolean;
   syncedAt: number;
 }
 
@@ -106,6 +119,33 @@ export async function saveExtensionAccount(
   }
 }
 
+export async function getStoredExtensionToken(): Promise<string | null> {
+  try {
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      const data = await chrome.storage.local.get(EXTENSION_TOKEN_STORAGE_KEY);
+      const val = data?.[EXTENSION_TOKEN_STORAGE_KEY];
+      return isValidExtensionToken(val) ? val : null;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+export async function saveExtensionToken(token: string | null): Promise<void> {
+  try {
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      if (token && isValidExtensionToken(token)) {
+        await chrome.storage.local.set({ [EXTENSION_TOKEN_STORAGE_KEY]: token });
+      } else {
+        await chrome.storage.local.remove(EXTENSION_TOKEN_STORAGE_KEY);
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function openWebAppPage(path = '/'): void {
   const cleanPath = path.startsWith('/') ? path : `/${path}`;
   const targetUrl = `${getWebAppBaseUrl()}${cleanPath}`;
@@ -120,7 +160,8 @@ export function openWebAppPage(path = '/'): void {
 
 export function broadcastAccountToExtension(
   account: ExtensionAccountProfile | null,
-  settings?: SyncableExtensionSettings
+  settings?: SyncableExtensionSettings,
+  extensionToken?: string | null
 ): void {
   if (typeof window === 'undefined') return;
   if (!isTrustedWebAppOrigin(window.location.origin)) return;
@@ -130,6 +171,7 @@ export function broadcastAccountToExtension(
       type: 'LG_SYNC_ACCOUNT',
       account,
       settings,
+      ...(extensionToken !== undefined ? { extensionToken } : {}),
     },
     window.location.origin
   );

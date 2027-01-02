@@ -4,6 +4,8 @@ import {
   AlertTriangle,
   ChevronDown,
   Clock,
+  CreditCard,
+  Crown,
   LogIn,
   LogOut,
   Menu,
@@ -23,6 +25,9 @@ interface NavbarProps {
   rulesCount: number;
   historyCount: number;
   user: User | null;
+  hasProAccess?: boolean;
+  onOpenUpgrade?: () => void;
+  onManageBilling?: () => void;
   onToggleTheme: () => void;
   onSignIn: () => void;
   onSignOut: () => void;
@@ -44,6 +49,9 @@ export function Navbar({
   rulesCount,
   historyCount,
   user,
+  hasProAccess = false,
+  onOpenUpgrade,
+  onManageBilling,
   onToggleTheme,
   onSignIn,
   onSignOut,
@@ -257,8 +265,22 @@ export function Navbar({
               })}
             </nav>
 
-            {/* Right: Account Menu, Theme Toggle & Mobile Menu Button */}
+            {/* Right: Plan/Upgrade CTA, Account Menu, Theme Toggle & Mobile Menu Button */}
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              {onOpenUpgrade && (
+                <button
+                  type="button"
+                  onClick={hasProAccess && onManageBilling ? onManageBilling : onOpenUpgrade}
+                  className={`hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 font-mono text-[10px] font-bold uppercase tracking-wider transition-all duration-200 whitespace-nowrap shrink-0 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
+                    hasProAccess
+                      ? 'border border-indigo-500/60 dark:border-sky-400/60 bg-indigo-50 dark:bg-sky-500/15 text-indigo-700 dark:text-sky-200 hover:bg-indigo-100 dark:hover:bg-sky-500/25'
+                      : 'bg-indigo-600 hover:bg-indigo-500 text-white shadow-[0_3px_12px_-4px_rgba(99,102,241,0.55)] hover:-translate-y-[1px]'
+                  }`}
+                >
+                  <Crown className="w-3 h-3 shrink-0" />
+                  <span>{hasProAccess ? 'Pro' : 'Upgrade'}</span>
+                </button>
+              )}
               {user ? (
                 <div ref={accountMenuRef} className="relative">
                   <button
@@ -324,6 +346,25 @@ export function Navbar({
                         </div>
                       </div>
                       <div className="p-1.5 space-y-0.5">
+                        {onOpenUpgrade && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setAccountOpen(false);
+                              if (hasProAccess && onManageBilling) onManageBilling();
+                              else onOpenUpgrade();
+                            }}
+                            className="w-full flex items-center gap-2 px-2.5 py-2 text-xs font-bold text-indigo-700 dark:text-sky-300 hover:bg-indigo-50 dark:hover:bg-sky-500/10 transition-colors cursor-pointer"
+                          >
+                            {hasProAccess ? (
+                              <CreditCard className="w-3.5 h-3.5" />
+                            ) : (
+                              <Crown className="w-3.5 h-3.5" />
+                            )}
+                            {hasProAccess ? 'Manage Pro Billing' : 'Upgrade to Pro AI'}
+                          </button>
+                        )}
                         <Link
                           to="/rules"
                           role="menuitem"
@@ -492,6 +533,25 @@ export function Navbar({
                     </NavLink>
                   );
                 })}
+                {onOpenUpgrade && (
+                  <button
+                    type="button"
+                    tabIndex={mobileOpen ? undefined : -1}
+                    onClick={() => {
+                      setMobileOpen(false);
+                      if (hasProAccess && onManageBilling) onManageBilling();
+                      else onOpenUpgrade();
+                    }}
+                    className={`w-full mt-2 flex items-center justify-center gap-2 px-3 py-2.5 font-mono text-[11px] font-bold uppercase tracking-wider transition-all duration-200 cursor-pointer ${
+                      hasProAccess
+                        ? 'border border-indigo-500/60 dark:border-sky-400/60 bg-indigo-50 dark:bg-sky-500/15 text-indigo-700 dark:text-sky-200'
+                        : 'bg-indigo-600 hover:bg-indigo-500 text-white'
+                    }`}
+                  >
+                    {hasProAccess ? <CreditCard className="w-3.5 h-3.5" /> : <Crown className="w-3.5 h-3.5" />}
+                    <span>{hasProAccess ? 'Manage Pro Subscription' : 'Upgrade to LinkGuard Pro'}</span>
+                  </button>
+                )}
               </nav>
             </div>
           </div>
