@@ -108,6 +108,141 @@ export const SCAREWARE_PHRASES = [
   'final warning',
 ];
 
+const HIGH_PRIV_OAUTH_SCOPES = [
+  'mail.readwrite',
+  'mail.read',
+  'mail.send',
+  'files.readwrite.all',
+  'sites.readwrite.all',
+  'directory.readwrite.all',
+  'user.readwrite.all',
+  'offline_access',
+  'gmail.modify',
+  'gmail.send',
+  'https://mail.google.com',
+  'drive.full',
+  'rolemanagement.readwrite',
+  'app.readwrite.all',
+];
+
+export interface OAuthInspectionResult {
+  flagged: boolean;
+  severity: 'warn' | 'high';
+  title: string;
+  detail: string;
+  evidence?: string;
+  scoreImpact: number;
+}
+
+export function inspectOAuthPhishing(
+  rawUrl: string,
+  rootDomain: string,
+  activeRiskyTlds: Set<string> = RISKY_TLDS,
+  isOfficialBrand = false
+): OAuthInspectionResult | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(rawUrl) ? rawUrl : `https://${rawUrl}`);
+  } catch {
+    return null;
+  }
+
+  const pathname = parsed.pathname.toLowerCase();
+  const params = parsed.searchParams;
+  const hasOAuthPath = /\/(oauth2?|authorize|consent|login\/device|devicecode|device)\b/i.test(pathname);
+  const hasOAuthParams =
+    (params.has('client_id') && (params.has('redirect_uri') || params.has('scope') || params.has('response_type'))) ||
+    params.has('user_code') ||
+    params.has('device_code');
+
+  if (!hasOAuthPath && !hasOAuthParams) return null;
+
+  const scopeRaw = `${params.get('scope') ?? ''} ${params.get('scopes') ?? ''}`.toLowerCase();
+  const matchedScopes = HIGH_PRIV_OAUTH_SCOPES.filter((s) => scopeRaw.includes(s));
+  const redirectRaw = params.get('redirect_uri') ?? '';
+  let redirectMismatchHost: string | null = null;
+  let redirectIsRisky = false;
+
+  if (redirectRaw) {
+    try {
+      const rUrl = new URL(redirectRaw);
+      const isLocal = rUrl.hostname === 'localhost' || rUrl.hostname === '127.0.0.1';
+      const { rootDomain: rRoot, tld: rTld, isIpAddress: rIsIp } = extractDomainParts(rUrl.hostname);
+      if (!isLocal && rRoot && rootDomain && rRoot !== rootDomain) {
+        redirectMismatchHost = rRoot;
+      }
+      if (!isLocal && (rUrl.protocol === 'http:' || rIsIp || (rTld && activeRiskyTlds.has(rTld)))) {
+        redirectIsRisky = true;
+      }
+    } catch {
+      redirectMismatchHost = redirectRaw.slice(0, 48);
+      redirectIsRisky = true;
+    }
+  }
+
+  const isDeviceCodeFlow =
+    params.has('user_code') ||
+    params.has('device_code') ||
+    /\/(devicecode|login\/device|device)\b/i.test(pathname);
+
+  if (isDeviceCodeFlow && !isOfficialBrand) {
+    return {
+      flagged: true,
+      severity: 'high',
+      title: 'Suspicious OAuth device-code sign-in page',
+      detail: `Page mimics a device-code authorization flow on unofficial domain "${rootDomain}". Attackers use these links to hijack cloud tokens.`,
+      evidence: params.get('user_code') ? `user_code=${params.get('user_code')?.slice(0, 16)}` : parsed.pathname.slice(0, 40),
+      scoreImpact: 42,
+    };
+  }
+
+  if (matchedScopes.length > 0 && (redirectMismatchHost || redirectIsRisky)) {
+    return {
+      flagged: true,
+      severity: 'high',
+      title: 'High-privilege OAuth consent hijack risk',
+      detail: `Requests sensitive scope${matchedScopes.length === 1 ? '' : 's'} (${matchedScopes.slice(0, 3).join(', ')}) while redirecting to "${redirectMismatchHost ?? 'an unencrypted/risky target'}".`,
+      evidence: `${matchedScopes.slice(0, 2).join(', ')} → ${redirectMismatchHost ?? 'risky redirect'}`,
+      scoreImpact: 48,
+    };
+  }
+
+  if (matchedScopes.length >= 2 && !isOfficialBrand) {
+    return {
+      flagged: true,
+      severity: 'high',
+      title: 'Broad OAuth permissions requested on third-party host',
+      detail: `Unverified OAuth flow asks for high-privilege scopes (${matchedScopes.slice(0, 3).join(', ')}).`,
+      evidence: matchedScopes.slice(0, 3).join(', '),
+      scoreImpact: 34,
+    };
+  }
+
+  if (redirectMismatchHost && redirectIsRisky) {
+    return {
+      flagged: true,
+      severity: 'high',
+      title: 'OAuth redirect points to risky host',
+      detail: `Authorization callback redirects to "${redirectMismatchHost}" over an unencrypted, IP, or high-abuse domain.`,
+      evidence: redirectMismatchHost,
+      scoreImpact: 38,
+    };
+  }
+
+  if (matchedScopes.length > 0 && !isOfficialBrand) {
+    return {
+      flagged: true,
+      severity: 'warn',
+      title: 'Elevated OAuth permission requested',
+      detail: `Requests sensitive scope (${matchedScopes[0]}). Verify you trust "${rootDomain}" before granting access.`,
+      evidence: matchedScopes[0],
+      scoreImpact: 22,
+    };
+  }
+
+  return null;
+}
+
 export function sanitizeExternalUrl(raw: string): string | null {
   try {
     const parsed = new URL(raw);
@@ -603,6 +738,26 @@ export function evaluateRisk(input: EvaluateInput): RiskAssessment {
     });
   }
 
+  const oauthRisk = inspectOAuthPhishing(
+    domainInfo.rawUrl,
+    domainInfo.rootDomain,
+    activeRiskyTlds,
+    domainInfo.brandMatchType === 'official'
+  );
+  if (oauthRisk) {
+    signals.push({
+      id: 'url-oauth-risk',
+      layer: 1,
+      category: 'url',
+      title: oauthRisk.title,
+      detail: oauthRisk.detail,
+      scoreImpact: Math.round(oauthRisk.scoreImpact * factor),
+      severity: oauthRisk.severity,
+      timestamp: now,
+      evidence: oauthRisk.evidence,
+    });
+  }
+
   // ── Layer 1b: RDAP Domain Age ───────────────────────────────────────────
   if (input.rdap?.status === 'ok' && typeof input.rdap.ageDays === 'number') {
     if (input.rdap.ageDays < 30) {
@@ -730,6 +885,23 @@ export function evaluateRisk(input: EvaluateInput): RiskAssessment {
         evidence: `z-index ${topOverlay.zIndex} · opacity ${topOverlay.opacity}`,
       });
     }
+
+    if (page.bitbAlerts && page.bitbAlerts.length > 0) {
+      const topBitb = page.bitbAlerts[0];
+      signals.push({
+        id: 'trap-bitb',
+        layer: 2,
+        category: 'trap',
+        title: topBitb.claimedBrand
+          ? `Fake ${topBitb.claimedBrand} popup window (BitB)`
+          : 'Fake browser login popup detected (BitB)',
+        detail: topBitb.reason,
+        scoreImpact: Math.round(48 * factor),
+        severity: 'high',
+        timestamp: page.scannedAt,
+        evidence: topBitb.fakeUrl,
+      });
+    }
   }
 
   // ── Layer 3: Delayed-Attack, Downloads & VirusTotal ─────────────────────
@@ -821,7 +993,14 @@ export function evaluateRisk(input: EvaluateInput): RiskAssessment {
 
   // Final score calculation with local Allow/Block overrides
   let score = signals.reduce((sum, s) => sum + s.scoreImpact, 0);
-  if (domainInfo.brandMatchType === 'official' && !page?.crossDomainForms.some((f) => f.hasSensitiveInput) && !doubleExtEvent && !clipEvent) {
+  if (
+    domainInfo.brandMatchType === 'official' &&
+    !page?.crossDomainForms.some((f) => f.hasSensitiveInput) &&
+    !(page?.bitbAlerts && page.bitbAlerts.length > 0) &&
+    oauthRisk?.severity !== 'high' &&
+    !doubleExtEvent &&
+    !clipEvent
+  ) {
     score = Math.min(score, 12);
   }
   score = Math.max(0, Math.min(100, Math.round(score)));
@@ -847,6 +1026,8 @@ export function evaluateRisk(input: EvaluateInput): RiskAssessment {
     // Allowlist silences heuristic/reputation noise, NOT active high-confidence threats
     const CRITICAL_IDS = new Set([
       'form-cross-domain',
+      'trap-bitb',
+      'url-oauth-risk',
       'runtime-double-ext',
       'runtime-clipboard',
       'vt-malicious',

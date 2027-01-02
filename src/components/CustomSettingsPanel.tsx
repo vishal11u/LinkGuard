@@ -21,6 +21,7 @@ import {
 } from '../data/defaults';
 import { handleSpotlightMove } from '../utils/spotlight';
 import { ApiKeyHealthCard } from './ApiKeyHealthCard';
+import { DodoWebhookLogCard } from './DodoWebhookLogCard';
 import { PixelAccentStrip } from './PixelAssets';
 
 interface CustomSettingsPanelProps {
@@ -299,6 +300,9 @@ export function CustomSettingsPanel({
       {/* Gemini API Key Validation & Rate Limits */}
       <ApiKeyHealthCard />
 
+      {/* Real-time Dodo Payments Webhook Event Log & Status Viewer */}
+      <DodoWebhookLogCard />
+
       {/* Core Settings + Thresholds */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
         <section
@@ -433,10 +437,14 @@ export function CustomSettingsPanel({
                 { key: 'rdapLookupEnabled', title: 'RDAP domain age checks', desc: 'Flag newly registered domains.' },
                 { key: 'neutralizeClickjack', title: 'Neutralize clickjack overlays', desc: 'Disable invisible full-viewport traps.' },
                 { key: 'notificationsEnabled', title: 'Browser threat notifications', desc: 'Alert on risky downloads and clipboards.' },
+                { key: 'soundAlertsEnabled', title: 'Sound alert chimes', desc: 'Play an audio chime on threat alerts and toggle changes.' },
                 { key: 'autoBlockHighRisk', title: 'Auto-block high-risk sites', desc: 'Redirect high-score URLs to warning screen.' },
               ] as const
             ).map((row) => {
-              const checked = Boolean(settings[row.key]);
+              const checked =
+                row.key === 'soundAlertsEnabled'
+                  ? settings.soundAlertsEnabled !== false
+                  : Boolean(settings[row.key]);
               return (
                 <div key={row.key} className="px-5 py-3 flex items-center justify-between gap-3">
                   <div className="min-w-0">

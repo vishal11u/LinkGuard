@@ -5,15 +5,21 @@ import {
   ChevronDown,
   ChevronRight,
   Crown,
+  FileJson,
+  FileText,
   Loader2,
   LogIn,
   LogOut,
   Moon,
+  PanelRightOpen,
   RefreshCw,
   Send,
   ShieldCheck,
+  ShieldOff,
   Sparkles,
   Sun,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import {
@@ -26,7 +32,9 @@ import {
 } from '../types/linkguard';
 import { AiChatTurn, AiSiteBrief } from '../types/ai';
 import { evaluateRisk, matchesDomainPattern, normalizeDomainEntry } from '../engine/riskEngine';
+import { answerLocalQuestion, buildLocalSiteBrief } from '../engine/localExplainer';
 import { getSettings, saveSettings, scanWithVirusTotal } from '../engine/storage';
+import { exportAssessmentAsJson, exportAssessmentAsPdf } from '../engine/reportExporter';
 import { applyDocumentTheme, resolveIsDarkTheme, subscribeSystemTheme } from '../engine/theme';
 import {
   DEFAULT_CUSTOM_BRANDS,
@@ -104,6 +112,7 @@ interface PopupAppProps {
   onPreviewDeepScan?: () => Promise<string | null>;
   onPreviewClearCache?: () => void;
   isStandaloneExtension?: boolean;
+  mode?: 'popup' | 'sidepanel';
   darkMode?: boolean;
   heatmapFilterRiskOnly?: boolean;
   onHeatmapFilterChange?: (riskOnly: boolean) => void;
@@ -116,6 +125,7 @@ interface PopupAppProps {
     freeLimit: number;
     hasProAccess?: boolean;
     aiQuota?: AiQuotaSnapshot | null;
+    onRefreshAiQuota?: () => void;
     signingIn?: boolean;
     signingOut?: boolean;
     syncing?: boolean;
@@ -221,6 +231,7 @@ function getCheckMeta(checkId: string, assessment: RiskAssessment): string {
   if (checkId === 'trap') {
     const hits =
       (assessment.pageReport?.clickjackOverlays.length ?? 0) +
+      (assessment.pageReport?.bitbAlerts?.length ?? 0) +
       (assessment.pageReport?.scarewareMatches.length ?? 0);
     return hits > 0 ? `${hits} flag${hits === 1 ? '' : 's'}` : 'Layer 2';
   }
@@ -237,6 +248,7 @@ export function PopupApp({
   onPreviewDeepScan,
   onPreviewClearCache,
   isStandaloneExtension = false,
+  mode = 'popup',
   darkMode = false,
   heatmapFilterRiskOnly,
   onHeatmapFilterChange,
@@ -250,6 +262,7 @@ export function PopupApp({
   externalDeepScanTrigger,
   onDeepScanTriggerConsumed,
 }: PopupAppProps) {
+  const isSidePanel = mode === 'sidepanel';
   const isControlled = Boolean(previewAssessment && previewSettings);
 
   const [activeTab, setActiveTab] = useState<PopupTab>(() => {
@@ -299,6 +312,12 @@ export function PopupApp({
   const [savingServerUrl, setSavingServerUrl] = useState(false);
   const [clearingServerUrl, setClearingServerUrl] = useState(false);
   const [toggleEnabledBusy, setToggleEnabledBusy] = useState(false);
+  const [toggleSoundBusy, setToggleSoundBusy] = useState(false);
+  const [exportingReport, setExportingReport] = useState<'json' | 'pdf' | null>(null);
+  const [pendingLinkScanUrl, setPendingLinkScanUrl] = useState<string | null>(null);
+  const activeTabBackupRef = useRef<{ assessment: RiskAssessment; events: RuntimeEvent[] } | null>(null);
+  const eventsRef = useRef<RuntimeEvent[]>(events);
+  eventsRef.current = events;
   const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() =>
     resolveIsDarkTheme('system')
   );
@@ -528,6 +547,10 @@ export function PopupApp({
   const effectiveHasPro = accountStatus
     ? Boolean(accountStatus.hasProAccess)
     : Boolean(extProVerified ?? (extHasToken && extAccount?.hasProAccess));
+  const activeAiQuota = effectiveHasPro ? (accountStatus?.aiQuota ?? extAiQuota) : null;
+  const aiQuotaExhausted = Boolean(
+    activeAiQuota && (activeAiQuota.dailyRemaining <= 0 || activeAiQuota.monthlyRemaining <= 0)
+  );
 
   useEffect(() => {
     if (effectiveHasPro && aiLockedMessage) {
@@ -735,6 +758,83 @@ export function PopupApp({
     };
   }, [isControlled]);
 
+  // Consume right-click "Scan Link with LinkGuard" pre-click assessments
+  useEffect(() => {
+    if (isControlled) return;
+    if (typeof chrome === 'undefined' || !chrome.storage?.local) return;
+
+    const applyPendingScan = (payload: { url?: string; assessment?: RiskAssessment; scannedAt?: number } | undefined) => {
+      if (!payload?.url || !payload.assessment) return;
+      if (payload.scannedAt && Date.now() - payload.scannedAt > 5 * 60 * 1000) return;
+      setAssessment((curr) => {
+        if (curr && !activeTabBackupRef.current) {
+          activeTabBackupRef.current = { assessment: curr, events: eventsRef.current };
+        }
+        return payload.assessment!;
+      });
+      setPendingLinkScanUrl(payload.url);
+      setActiveTab('scan');
+      const firstFlagged = payload.assessment.checks.find((c) => c.status === 'fail' || c.status === 'warn');
+      if (firstFlagged) setExpandedId(firstFlagged.id);
+    };
+
+    chrome.storage.local
+      .get('lg_pending_link_scan')
+      .then((res) => {
+        const payload = res?.lg_pending_link_scan as
+          | { url?: string; assessment?: RiskAssessment; scannedAt?: number }
+          | undefined;
+        if (payload?.url && payload.assessment) {
+          applyPendingScan(payload);
+        }
+      })
+      .catch(() => {});
+
+    if (!chrome.runtime?.onMessage) return;
+    const onPendingScanMsg = (message: any) => {
+      if (message?.type !== 'LG_PENDING_LINK_SCAN' || !message.payload) return;
+      applyPendingScan(message.payload);
+    };
+    chrome.runtime.onMessage.addListener(onPendingScanMsg);
+    return () => {
+      chrome.runtime.onMessage.removeListener(onPendingScanMsg);
+    };
+  }, [isControlled]);
+
+  const handleReturnToActiveTab = async () => {
+    setPendingLinkScanUrl(null);
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      await chrome.storage.local.remove('lg_pending_link_scan').catch(() => {});
+    }
+    if (activeTabBackupRef.current) {
+      setAssessment(activeTabBackupRef.current.assessment);
+      setEvents(activeTabBackupRef.current.events);
+      activeTabBackupRef.current = null;
+      return;
+    }
+    if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+      const res: any = await chrome.runtime.sendMessage({ type: 'LG_GET_TAB_STATE' }).catch(() => null);
+      if (res?.state) {
+        setAssessment(res.state.assessment);
+        setEvents(res.state.events ?? []);
+      }
+    }
+  };
+
+  const handleDockToSidePanel = async () => {
+    if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) return;
+    try {
+      const res: any = await chrome.runtime.sendMessage({ type: 'LG_OPEN_SIDE_PANEL' });
+      if (res?.ok) {
+        window.close();
+      } else {
+        showNotice('Side Panel unavailable on this tab', { tone: 'warn' });
+      }
+    } catch {
+      showNotice('Could not open Side Panel', { tone: 'error' });
+    }
+  };
+
   const showNotice = (
     msg: string,
     options?: { tone?: NoticeTone; loading?: boolean; persist?: boolean; durationMs?: number }
@@ -775,10 +875,68 @@ export function PopupApp({
     setSettings(next);
   };
 
+  const soundAlertsEnabled = settings.soundAlertsEnabled !== false;
+
+  const playAlertChime = () => {
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(660, now);
+      osc.frequency.exponentialRampToValueAtTime(880, now + 0.08);
+      gain.gain.setValueAtTime(0.06, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.17);
+      setTimeout(() => void ctx.close().catch(() => undefined), 250);
+    } catch {
+      // AudioContext unavailable or blocked
+    }
+  };
+
+  const handleToggleLinkScanning = async () => {
+    if (toggleEnabledBusy) return;
+    setToggleEnabledBusy(true);
+    const nextEnabled = !settings.enabled;
+    try {
+      await handleUpdateSettings({ enabled: nextEnabled });
+      showNotice(nextEnabled ? 'Link scanning enabled' : 'Link scanning paused', {
+        tone: nextEnabled ? 'success' : 'warn',
+      });
+    } finally {
+      setToggleEnabledBusy(false);
+    }
+  };
+
+  const handleToggleSoundAlerts = async () => {
+    if (toggleSoundBusy) return;
+    setToggleSoundBusy(true);
+    const nextSound = !soundAlertsEnabled;
+    try {
+      await handleUpdateSettings({ soundAlertsEnabled: nextSound });
+      if (nextSound) playAlertChime();
+      showNotice(nextSound ? 'Sound alerts enabled' : 'Sound alerts muted', {
+        tone: nextSound ? 'info' : 'default',
+      });
+    } finally {
+      setToggleSoundBusy(false);
+    }
+  };
+
   const handleTogglePopupTheme = () => {
     const nextTheme = effectiveDarkMode ? 'light' : 'dark';
     void handleUpdateSettings({ theme: nextTheme });
-    showNotice(nextTheme === 'dark' ? 'Dark theme enabled' : 'Light theme enabled');
+    showNotice(nextTheme === 'dark' ? 'Dark mode enabled' : 'Light mode enabled', {
+      tone: 'info',
+    });
   };
 
   const handleImportDefaultsClick = async () => {
@@ -1005,24 +1163,54 @@ export function PopupApp({
     }
   };
 
+  const isLocalFallbackReason = (err: unknown): boolean => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
+    const msg = String((err as { message?: string })?.message ?? '').toLowerCase();
+    return (
+      msg.includes('network') ||
+      msg.includes('fetch') ||
+      msg.includes('offline') ||
+      msg.includes('quota') ||
+      msg.includes('limit reached') ||
+      msg.includes('429') ||
+      msg.includes('timeout') ||
+      msg.includes('unavailable')
+    );
+  };
+
+  const shouldUseLocalAiDirectly =
+    apiBase === null ||
+    aiQuotaExhausted ||
+    (typeof navigator !== 'undefined' && navigator.onLine === false);
+
   const handleRunAiBrief = async () => {
     if (!assessment || aiBriefLoading) return;
-    if (getOptionalApiBase() === null) {
-      setActiveTab('ai');
-      setAiError(null);
-      return;
-    }
-    if (onRequireQuota && !(await onRequireQuota('use AI Site Explanations', 'ai_brief'))) return;
     setActiveTab('ai');
-    setAiBriefLoading(true);
     setAiError(null);
     setAiLockedMessage(null);
+
+    if (shouldUseLocalAiDirectly) {
+      const localBrief = buildLocalSiteBrief(assessment, events);
+      setAiBrief(localBrief);
+      showNotice('Instant local analysis (0 AI quota used)', { tone: 'info' });
+      return;
+    }
+
+    if (onRequireQuota && !(await onRequireQuota('use AI Site Explanations', 'ai_brief'))) return;
+    setAiBriefLoading(true);
     try {
       const brief = await requestAiSiteBrief(assessment);
-      setAiBrief(brief);
+      setAiBrief({ ...brief, source: 'ai' });
       onAiBriefComplete?.(assessment, brief);
     } catch (err: any) {
-      setAiError(err?.message || 'Could not reach LinkGuard AI.');
+      if (isLocalFallbackReason(err)) {
+        const localBrief = buildLocalSiteBrief(assessment, events);
+        setAiBrief(localBrief);
+        setAiError(null);
+        showNotice('Cloud AI unavailable — showing local fallback (0 quota)', { tone: 'warn' });
+      } else {
+        setAiError(err?.message || 'Could not reach LinkGuard AI.');
+      }
     } finally {
       setAiBriefLoading(false);
     }
@@ -1031,11 +1219,22 @@ export function PopupApp({
   const handleAskAdvisor = async (promptText?: string) => {
     const q = (promptText ?? chatQuestion).trim();
     if (!q || chatStreaming) return;
-    if (onRequireQuota && !(await onRequireQuota('ask LinkGuard AI Advisor', 'ai_ask'))) return;
     setChatQuestion('');
     const userTurn: AiChatTurn = { id: `u-${Date.now()}`, role: 'user', text: q };
     const assistantId = `a-${Date.now() + 1}`;
-    const placeholder: AiChatTurn = { id: assistantId, role: 'assistant', text: '' };
+
+    if (shouldUseLocalAiDirectly) {
+      const localAnswer = answerLocalQuestion(q, assessment, events);
+      setChatTurns((prev) => [
+        ...prev,
+        userTurn,
+        { id: assistantId, role: 'assistant', text: localAnswer, source: 'local_fallback' },
+      ]);
+      return;
+    }
+
+    if (onRequireQuota && !(await onRequireQuota('ask LinkGuard AI Advisor', 'ai_ask'))) return;
+    const placeholder: AiChatTurn = { id: assistantId, role: 'assistant', text: '', source: 'ai' };
     setChatTurns((prev) => [...prev, userTurn, placeholder]);
     setChatStreaming(true);
 
@@ -1047,13 +1246,24 @@ export function PopupApp({
       });
       onAiQuestionComplete?.(q, assessment);
     } catch (err: any) {
-      setChatTurns((prev) =>
-        prev.map((t) =>
-          t.id === assistantId
-            ? { ...t, text: err?.message || 'AI Advisor unavailable.', error: true }
-            : t
-        )
-      );
+      if (isLocalFallbackReason(err)) {
+        const localAnswer = answerLocalQuestion(q, assessment, events);
+        setChatTurns((prev) =>
+          prev.map((t) =>
+            t.id === assistantId
+              ? { ...t, text: localAnswer, source: 'local_fallback', error: false }
+              : t
+          )
+        );
+      } else {
+        setChatTurns((prev) =>
+          prev.map((t) =>
+            t.id === assistantId
+              ? { ...t, text: err?.message || 'AI Advisor unavailable.', error: true }
+              : t
+          )
+        );
+      }
     } finally {
       setChatStreaming(false);
     }
@@ -1120,7 +1330,13 @@ export function PopupApp({
     );
 
   return (
-    <div className="w-[380px] max-w-full bg-white dark:bg-[#0F172A] text-slate-950 dark:text-slate-50 border border-slate-950 dark:border-slate-600 flex flex-col min-h-[568px] shadow-[6px_6px_0px_#0F172A] dark:shadow-[6px_6px_0px_#0EA5E9]">
+    <div
+      className={
+        isSidePanel
+          ? 'w-full min-h-screen bg-white dark:bg-[#0F172A] text-slate-950 dark:text-slate-50 flex flex-col'
+          : 'w-[380px] max-w-full bg-white dark:bg-[#0F172A] text-slate-950 dark:text-slate-50 border border-slate-950 dark:border-slate-600 flex flex-col min-h-[568px] shadow-[6px_6px_0px_#0F172A] dark:shadow-[6px_6px_0px_#0EA5E9]'
+      }
+    >
       {/* 1. Header Bar */}
       <header className={`border-b border-slate-950 dark:border-slate-700 ${mood.headerBg} transition-colors duration-200`}>
         {/* Segmented Crisp 4-Tab Bar */}
@@ -1166,51 +1382,108 @@ export function PopupApp({
           })}
         </div>
 
+        {/* Quick Action Toolbar: Link Scan · Sound Alerts · Dark Mode */}
+        <div
+          role="toolbar"
+          aria-label="Quick protection controls"
+          className="grid grid-cols-3 border-b border-slate-950/15 dark:border-slate-700/80 bg-white/85 dark:bg-[#0B1120]/90 divide-x divide-slate-200 dark:divide-slate-800"
+        >
+          <button
+            type="button"
+            role="switch"
+            aria-checked={settings.enabled}
+            disabled={toggleEnabledBusy}
+            onClick={() => void handleToggleLinkScanning()}
+            title={settings.enabled ? 'Pause link scanning' : 'Resume link scanning'}
+            className={`lg-pressable py-1.5 px-2 inline-flex items-center justify-center gap-1.5 font-mono text-[9.5px] font-bold uppercase tracking-wide transition-colors cursor-pointer disabled:opacity-65 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500 ${
+              settings.enabled
+                ? 'bg-[#BEF264]/85 text-slate-950 hover:bg-[#BEF264] dark:bg-emerald-500/20 dark:text-emerald-200 dark:hover:bg-emerald-500/30'
+                : 'bg-rose-50 text-rose-800 hover:bg-rose-100 dark:bg-rose-950/40 dark:text-rose-200 dark:hover:bg-rose-950/60'
+            }`}
+          >
+            {toggleEnabledBusy ? (
+              <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+            ) : settings.enabled ? (
+              <ShieldCheck className="w-3 h-3 shrink-0" />
+            ) : (
+              <ShieldOff className="w-3 h-3 shrink-0" />
+            )}
+            <span className="truncate">{settings.enabled ? 'Scan ON' : 'Scan OFF'}</span>
+          </button>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={soundAlertsEnabled}
+            disabled={toggleSoundBusy}
+            onClick={() => void handleToggleSoundAlerts()}
+            title={soundAlertsEnabled ? 'Mute sound alerts' : 'Enable sound alerts'}
+            className={`lg-pressable py-1.5 px-2 inline-flex items-center justify-center gap-1.5 font-mono text-[9.5px] font-bold uppercase tracking-wide transition-colors cursor-pointer disabled:opacity-65 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-500 ${
+              soundAlertsEnabled
+                ? 'bg-sky-100/80 text-sky-950 hover:bg-sky-100 dark:bg-sky-500/15 dark:text-sky-200 dark:hover:bg-sky-500/25'
+                : 'bg-slate-50 text-slate-500 hover:bg-slate-100 dark:bg-slate-900/60 dark:text-slate-400 dark:hover:bg-slate-800'
+            }`}
+          >
+            {toggleSoundBusy ? (
+              <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+            ) : soundAlertsEnabled ? (
+              <Volume2 className="w-3 h-3 shrink-0" />
+            ) : (
+              <VolumeX className="w-3 h-3 shrink-0" />
+            )}
+            <span className="truncate">{soundAlertsEnabled ? 'Sound ON' : 'Muted'}</span>
+          </button>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={effectiveDarkMode}
+            onClick={handleTogglePopupTheme}
+            aria-label={effectiveDarkMode ? 'Switch to light mode' : 'Switch to dark mode'}
+            title={effectiveDarkMode ? 'Switch to light mode' : 'Switch to dark mode'}
+            className={`lg-pressable group py-1.5 px-2 inline-flex items-center justify-center gap-1.5 font-mono text-[9.5px] font-bold uppercase tracking-wide transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 ${
+              effectiveDarkMode
+                ? 'bg-indigo-950/70 text-sky-200 hover:bg-indigo-900/80'
+                : 'bg-amber-50/85 text-amber-950 hover:bg-amber-100/90'
+            }`}
+          >
+            <span
+              key={effectiveDarkMode ? 'moon' : 'sun'}
+              className="inline-flex lg-pop transition-transform duration-200 group-hover:rotate-12 shrink-0"
+            >
+              {effectiveDarkMode ? <Moon className="w-3 h-3" /> : <Sun className="w-3 h-3" />}
+            </span>
+            <span className="truncate">{effectiveDarkMode ? 'Dark' : 'Light'}</span>
+          </button>
+        </div>
+
         {/* Title Row + Giant Pixel Risk Score */}
         <div className={`flex items-start justify-between gap-3 px-4 py-3.5 ${deepScanning || aiBriefLoading ? 'lg-scan-sweep' : ''}`}>
           <div className="min-w-0 flex-1 space-y-2">
-            <div className="flex items-center gap-2 flex-wrap">
-              <PixelShieldMark size={20} className="shrink-0" />
-              <span className="text-base font-extrabold tracking-tight leading-none">
-                LinkGuard
-              </span>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={settings.enabled}
-                disabled={toggleEnabledBusy}
-                onClick={async () => {
-                  if (toggleEnabledBusy) return;
-                  setToggleEnabledBusy(true);
-                  try {
-                    await handleUpdateSettings({ enabled: !settings.enabled });
-                  } finally {
-                    setToggleEnabledBusy(false);
-                  }
-                }}
-                className={`inline-flex items-center gap-1 border px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase leading-none disabled:opacity-70 disabled:cursor-not-allowed cursor-pointer transition-colors whitespace-nowrap ${
-                  settings.enabled
-                    ? 'border-emerald-600 bg-[#BEF264] text-slate-950'
-                    : 'border-rose-500 bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-200'
-                }`}
-              >
-                {toggleEnabledBusy && <Loader2 className="w-2.5 h-2.5 animate-spin" />}
-                {settings.enabled ? 'Live ON' : 'Paused'}
-              </button>
-              <button
-                type="button"
-                onClick={handleTogglePopupTheme}
-                aria-label={effectiveDarkMode ? 'Switch to light theme' : 'Switch to dark theme'}
-                title={effectiveDarkMode ? 'Switch to light theme' : 'Switch to dark theme'}
-                className="group inline-flex items-center justify-center w-6 h-6 border border-slate-300 dark:border-sky-400/40 bg-white/90 dark:bg-slate-900/90 text-slate-700 dark:text-sky-300 hover:border-slate-950 hover:bg-slate-950 hover:text-white dark:hover:border-sky-300 dark:hover:bg-sky-400 dark:hover:text-slate-950 active:scale-[0.94] transition-all cursor-pointer shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400"
-              >
-                <span
-                  key={effectiveDarkMode ? 'sun' : 'moon'}
-                  className="inline-flex lg-pop transition-transform duration-200 group-hover:rotate-45"
-                >
-                  {effectiveDarkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2">
+                <PixelShieldMark size={20} className="shrink-0" />
+                <span className="text-base font-extrabold tracking-tight leading-none">
+                  LinkGuard
                 </span>
-              </button>
+                {isSidePanel && (
+                  <span className="border border-slate-950/30 dark:border-slate-600 px-1 py-[1px] font-mono text-[8px] font-bold uppercase text-slate-600 dark:text-slate-300 leading-none">
+                    Panel
+                  </span>
+                )}
+              </div>
+              {isStandaloneExtension && !isSidePanel && (
+                <button
+                  type="button"
+                  onClick={() => void handleDockToSidePanel()}
+                  title="Dock LinkGuard in Chrome Side Panel"
+                  aria-label="Open in Chrome Side Panel"
+                  className="lg-pressable inline-flex items-center gap-1 border border-slate-300 dark:border-slate-600 bg-white/80 dark:bg-slate-900/70 hover:border-slate-950 dark:hover:border-sky-400 px-1.5 py-0.5 font-mono text-[8.5px] font-bold uppercase text-slate-700 dark:text-slate-200 cursor-pointer transition-colors"
+                >
+                  <PanelRightOpen className="w-2.5 h-2.5" />
+                  Dock
+                </button>
+              )}
             </div>
 
             <div className="space-y-0.5">
@@ -1424,10 +1697,37 @@ export function PopupApp({
         </div>
       )}
 
+      {/* Pre-Click Link Scan Banner (from right-click context menu) */}
+      {pendingLinkScanUrl && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="border-b border-slate-950 dark:border-slate-700 bg-indigo-50 dark:bg-indigo-950/60 px-3.5 py-2 flex items-center justify-between gap-2 lg-enter"
+        >
+          <div className="min-w-0 leading-tight">
+            <div className="font-mono text-[9.5px] font-extrabold uppercase text-indigo-800 dark:text-indigo-200">
+              Pre-Click Scan
+            </div>
+            <div className="font-mono text-[10px] text-slate-700 dark:text-slate-300 truncate">
+              {pendingLinkScanUrl}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleReturnToActiveTab()}
+            className="shrink-0 border border-indigo-600 dark:border-indigo-400 bg-white dark:bg-slate-900 hover:bg-indigo-600 hover:text-white px-2 py-1 font-mono text-[9px] font-bold uppercase text-indigo-800 dark:text-indigo-200 cursor-pointer transition-colors"
+          >
+            Active Tab
+          </button>
+        </div>
+      )}
+
       {/* 2. Body Area */}
       <div
         key={loading ? 'loading' : activeTab}
-        className="flex-1 overflow-y-auto lg-scroll max-h-[348px] bg-white dark:bg-[#0F172A] lg-enter"
+        className={`flex-1 overflow-y-auto lg-scroll bg-white dark:bg-[#0F172A] lg-enter ${
+          isSidePanel ? '' : 'max-h-[348px]'
+        }`}
       >
         {loading ? (
           <div className="flex flex-col items-center justify-center py-16 px-4 gap-2">
@@ -1445,6 +1745,110 @@ export function PopupApp({
           />
         ) : activeTab === 'ai' ? (
           <div className="p-3.5 space-y-3 lg-enter">
+            {/* Daily AI Scan Quota Counter & Visual Progress Bar */}
+            {effectiveHasPro && (activeAiQuota || (isStandaloneExtension && !accountStatus && extProChecking)) && (
+              activeAiQuota ? (() => {
+                const dailyLimit = Math.max(1, activeAiQuota.dailyLimit);
+                const dailyRemaining = Math.max(0, Math.min(dailyLimit, activeAiQuota.dailyRemaining));
+                const dailyUsed = Math.max(0, activeAiQuota.dailyUsed);
+                const remainingPct = Math.round((dailyRemaining / dailyLimit) * 100);
+                const isExhausted = dailyRemaining <= 0 || activeAiQuota.monthlyRemaining <= 0;
+                const isLow = !isExhausted && remainingPct <= 25;
+                const statusTheme = isExhausted
+                  ? {
+                      card: 'border-rose-500/80 dark:border-rose-500/60 bg-rose-50/90 dark:bg-rose-950/35',
+                      bar: 'bg-rose-500',
+                      count: 'text-rose-700 dark:text-rose-300',
+                      label: activeAiQuota.monthlyRemaining <= 0 ? 'Monthly Limit Reached' : 'Daily Limit Reached',
+                      badge: 'bg-rose-600 text-white',
+                    }
+                  : isLow
+                  ? {
+                      card: 'border-amber-500/80 dark:border-amber-400/60 bg-amber-50/90 dark:bg-amber-950/30',
+                      bar: 'bg-amber-400',
+                      count: 'text-amber-800 dark:text-amber-300',
+                      label: 'Running Low',
+                      badge: 'bg-amber-400 text-slate-950',
+                    }
+                  : {
+                      card: 'border-slate-950 dark:border-slate-600 bg-white dark:bg-slate-900/80',
+                      bar: 'bg-emerald-500',
+                      count: 'text-emerald-700 dark:text-emerald-300',
+                      label: `${remainingPct}% left`,
+                      badge: 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-200 border border-emerald-500/40',
+                    };
+                const canRefresh = (isStandaloneExtension && !accountStatus) || Boolean(accountStatus?.onRefreshAiQuota);
+                const handleRefreshClick = () => {
+                  if (accountStatus?.onRefreshAiQuota) {
+                    accountStatus.onRefreshAiQuota();
+                    return;
+                  }
+                  void refreshExtensionProStatus(true);
+                };
+
+                return (
+                  <div className={`border p-2.5 space-y-2 ${statusTheme.card}`}>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="font-mono text-[9px] font-extrabold uppercase tracking-wider text-slate-700 dark:text-slate-300 truncate">
+                          Daily AI Scan Quota
+                        </span>
+                        <span className={`px-1 py-[1px] font-mono text-[8px] font-bold uppercase leading-none shrink-0 ${statusTheme.badge}`}>
+                          {statusTheme.label}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className={`font-mono text-xs font-extrabold tabular-nums leading-none ${statusTheme.count}`}>
+                          {dailyRemaining}
+                          <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                            /{dailyLimit}
+                          </span>
+                        </span>
+                        {canRefresh && (
+                          <button
+                            type="button"
+                            onClick={handleRefreshClick}
+                            disabled={extProChecking}
+                            title="Refresh AI quota"
+                            aria-label="Refresh daily AI scan quota"
+                            className="p-0.5 text-slate-500 hover:text-indigo-600 dark:text-slate-400 dark:hover:text-sky-400 disabled:opacity-50 cursor-pointer transition-colors"
+                          >
+                            <RefreshCw className={`w-3 h-3 ${extProChecking ? 'animate-spin' : ''}`} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div
+                      className="h-2.5 w-full border border-slate-950/20 dark:border-slate-600/70 bg-slate-200/80 dark:bg-slate-800 overflow-hidden"
+                      role="progressbar"
+                      aria-label="Daily AI scan quota remaining"
+                      aria-valuemin={0}
+                      aria-valuemax={dailyLimit}
+                      aria-valuenow={dailyRemaining}
+                    >
+                      <div
+                        className={`h-full transition-[width,background-color] duration-500 ease-out ${statusTheme.bar}`}
+                        style={{ width: `${remainingPct}%` }}
+                      />
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 font-mono text-[9px] text-slate-600 dark:text-slate-400 tabular-nums">
+                      <span>
+                        {dailyUsed} used today · {activeAiQuota.monthlyRemaining}/{activeAiQuota.monthlyLimit} mo
+                      </span>
+                      <span className="shrink-0">Resets 00:00 UTC</span>
+                    </div>
+                  </div>
+                );
+              })() : (
+                <div className="border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 px-2.5 py-2 flex items-center gap-2 font-mono text-[10px] text-slate-600 dark:text-slate-300">
+                  <Loader2 className="w-3 h-3 animate-spin text-indigo-500 shrink-0" />
+                  <span>Checking daily AI scan quota...</span>
+                </div>
+              )
+            )}
+
             {/* AI Site Brief Card */}
             <div className="border border-indigo-200 dark:border-indigo-500/40 bg-indigo-50/70 dark:bg-indigo-950/30 p-3 space-y-2">
               <div className="flex items-center justify-between gap-2">
@@ -1465,42 +1869,21 @@ export function PopupApp({
                 <button
                   type="button"
                   onClick={handleRunAiBrief}
-                  disabled={!assessment || previewEmpty || aiBriefLoading || apiBase === null}
+                  disabled={!assessment || previewEmpty || aiBriefLoading}
                   className="inline-flex items-center gap-1 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-mono text-[10px] font-bold uppercase px-2.5 py-1 cursor-pointer transition-colors"
                 >
                   {aiBriefLoading && <Loader2 className="w-2.5 h-2.5 animate-spin" />}
-                  {aiBriefLoading ? 'Analyzing...' : aiBrief ? 'Refresh' : 'Explain Site'}
+                  {aiBriefLoading
+                    ? 'Analyzing...'
+                    : shouldUseLocalAiDirectly
+                    ? aiBrief?.source === 'local_fallback'
+                      ? 'Re-run Local'
+                      : 'Local Explain'
+                    : aiBrief
+                    ? 'Refresh'
+                    : 'Explain Site'}
                 </button>
               </div>
-
-              {effectiveHasPro && (accountStatus?.aiQuota ?? extAiQuota) && (() => {
-                const quota = accountStatus?.aiQuota ?? extAiQuota!;
-                const dailyPct = Math.min(
-                  100,
-                  Math.round((quota.dailyUsed / Math.max(1, quota.dailyLimit)) * 100)
-                );
-                const nearCap = dailyPct >= 80 || quota.monthlyRemaining <= 10;
-                return (
-                  <div className="border border-indigo-200/80 dark:border-indigo-500/30 bg-white/75 dark:bg-slate-900/60 px-2 py-1.5 space-y-1 font-mono text-[9px] tabular-nums">
-                    <div className="flex items-center justify-between gap-2 text-slate-700 dark:text-slate-300">
-                      <span>
-                        AI left: <strong className={nearCap ? 'text-amber-700 dark:text-amber-300' : 'text-emerald-700 dark:text-emerald-300'}>{quota.dailyRemaining}/{quota.dailyLimit}</strong> today
-                      </span>
-                      <span className="opacity-75">
-                        {quota.monthlyRemaining}/{quota.monthlyLimit} mo
-                      </span>
-                    </div>
-                    <div className="h-1 w-full bg-indigo-100 dark:bg-slate-800 overflow-hidden">
-                      <div
-                        className={`h-full transition-[width] duration-300 ${
-                          nearCap ? 'bg-amber-500' : 'bg-indigo-600 dark:bg-sky-400'
-                        }`}
-                        style={{ width: `${dailyPct}%` }}
-                      />
-                    </div>
-                  </div>
-                );
-              })()}
 
               {apiBase === null && (
                 <div className="border border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-950/35 px-2.5 py-2.5 space-y-2 text-[11px] text-amber-900 dark:text-amber-200 leading-snug">
@@ -1684,6 +2067,11 @@ export function PopupApp({
 
               {aiBrief && (
                 <div className="space-y-2 pt-1 lg-enter">
+                  {aiBrief.source === 'local_fallback' && (
+                    <div className="inline-flex items-center gap-1 border border-amber-500/60 bg-amber-100/90 dark:bg-amber-950/50 px-1.5 py-0.5 font-mono text-[8.5px] font-bold uppercase text-amber-950 dark:text-amber-200">
+                      Local Fallback · 0 Quota Used
+                    </div>
+                  )}
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-bold text-slate-950 dark:text-white leading-tight">
                       {aiBrief.headline}
@@ -1725,8 +2113,15 @@ export function PopupApp({
 
             {/* Quick Advisor Prompts */}
             <div className="space-y-1.5">
-              <div className="font-mono text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">
-                Ask AI Advisor
+              <div className="flex items-center justify-between gap-2">
+                <div className="font-mono text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">
+                  {shouldUseLocalAiDirectly ? 'Local Heuristic Q&A' : 'Ask AI Advisor'}
+                </div>
+                {shouldUseLocalAiDirectly && (
+                  <span className="font-mono text-[8.5px] font-bold uppercase text-amber-700 dark:text-amber-300">
+                    0 Quota Used
+                  </span>
+                )}
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {[
@@ -1737,7 +2132,7 @@ export function PopupApp({
                   <button
                     key={q}
                     type="button"
-                    disabled={chatStreaming || !assessment || previewEmpty || apiBase === null}
+                    disabled={chatStreaming || !assessment || previewEmpty}
                     onClick={() => handleAskAdvisor(q)}
                     className="border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 hover:border-indigo-500 hover:text-indigo-700 dark:hover:text-indigo-300 disabled:opacity-40 disabled:cursor-not-allowed px-2 py-1 text-[10px] font-medium cursor-pointer transition-colors"
                   >
@@ -1753,7 +2148,7 @@ export function PopupApp({
                 {chatTurns.map((turn) => (
                   <div
                     key={turn.id}
-                    className={`p-2.5 text-[11px] leading-relaxed ${
+                    className={`p-2.5 text-[11px] leading-relaxed space-y-1 ${
                       turn.role === 'user'
                         ? 'bg-slate-950 text-white dark:bg-sky-500 dark:text-slate-950 font-medium ml-6'
                         : turn.error
@@ -1761,7 +2156,14 @@ export function PopupApp({
                         : 'bg-slate-100 text-slate-800 dark:bg-slate-800/80 dark:text-slate-200 mr-2'
                     }`}
                   >
-                    {turn.text || (chatStreaming && turn.role === 'assistant' ? 'Thinking...' : '')}
+                    {turn.role === 'assistant' && turn.source === 'local_fallback' && (
+                      <div className="inline-block border border-amber-500/50 bg-amber-100/90 dark:bg-amber-950/60 px-1 py-[1px] font-mono text-[8px] font-bold uppercase text-amber-950 dark:text-amber-200 leading-none">
+                        Local Fallback · 0 Quota Used
+                      </div>
+                    )}
+                    <div>
+                      {turn.text || (chatStreaming && turn.role === 'assistant' ? 'Thinking...' : '')}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -1778,14 +2180,18 @@ export function PopupApp({
               <input
                 type="text"
                 value={chatQuestion}
-                disabled={apiBase === null}
+                disabled={!assessment || previewEmpty}
                 onChange={(e) => setChatQuestion(e.target.value)}
-                placeholder={apiBase === null ? 'Connect a server above to chat...' : 'Ask about this site...'}
+                placeholder={
+                  shouldUseLocalAiDirectly
+                    ? 'Ask locally (0 AI quota used)...'
+                    : 'Ask about this site...'
+                }
                 className="flex-1 min-w-0 bg-white dark:bg-slate-900 px-2.5 py-2 text-xs disabled:opacity-50 focus:outline-none"
               />
               <button
                 type="submit"
-                disabled={chatStreaming || !chatQuestion.trim() || apiBase === null}
+                disabled={chatStreaming || !chatQuestion.trim() || !assessment || previewEmpty}
                 className="bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed text-white px-3 cursor-pointer transition-colors"
                 aria-label="Ask AI"
               >
@@ -1974,6 +2380,71 @@ export function PopupApp({
                 onFilterChange={onHeatmapFilterChange}
               />
             )}
+            <div className="px-4 py-2.5 bg-slate-50/80 dark:bg-slate-900/50 flex items-center justify-between gap-2">
+              <span className="font-mono text-[9px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                Export Assessment
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={exportingReport !== null}
+                  onClick={() => {
+                    if (exportingReport) return;
+                    setExportingReport('json');
+                    try {
+                      exportAssessmentAsJson({
+                        assessment,
+                        settings,
+                        runtimeEvents: events,
+                        heatmapData,
+                      });
+                      showNotice('Exported JSON report', { tone: 'success' });
+                    } catch {
+                      showNotice('JSON export failed', { tone: 'error' });
+                    } finally {
+                      setExportingReport(null);
+                    }
+                  }}
+                  className="lg-pressable inline-flex items-center gap-1 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 hover:border-sky-500 px-2 py-1 font-mono text-[9px] font-bold uppercase text-slate-800 dark:text-slate-200 disabled:opacity-50 cursor-pointer"
+                >
+                  {exportingReport === 'json' ? (
+                    <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                  ) : (
+                    <FileJson className="w-2.5 h-2.5 text-sky-600 dark:text-sky-400" />
+                  )}
+                  JSON
+                </button>
+                <button
+                  type="button"
+                  disabled={exportingReport !== null}
+                  onClick={async () => {
+                    if (exportingReport) return;
+                    setExportingReport('pdf');
+                    try {
+                      await exportAssessmentAsPdf({
+                        assessment,
+                        settings,
+                        runtimeEvents: events,
+                        heatmapData,
+                      });
+                      showNotice('Exported PDF report', { tone: 'success' });
+                    } catch {
+                      showNotice('PDF export failed', { tone: 'error' });
+                    } finally {
+                      setExportingReport(null);
+                    }
+                  }}
+                  className="lg-pressable inline-flex items-center gap-1 border border-slate-950 dark:border-emerald-500 bg-slate-950 dark:bg-emerald-500 text-white dark:text-slate-950 hover:opacity-90 px-2 py-1 font-mono text-[9px] font-bold uppercase disabled:opacity-50 cursor-pointer"
+                >
+                  {exportingReport === 'pdf' ? (
+                    <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                  ) : (
+                    <FileText className="w-2.5 h-2.5" />
+                  )}
+                  PDF
+                </button>
+              </div>
+            </div>
           </div>
         )}
       </div>

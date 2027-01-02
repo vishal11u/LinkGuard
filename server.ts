@@ -46,8 +46,12 @@ const QUOTA_STORE_DIR = process.env.VERCEL
 const QUOTA_STORE_PATH = path.join(QUOTA_STORE_DIR, 'guest-quota.json');
 const SUBSCRIPTION_STORE_PATH = path.join(QUOTA_STORE_DIR, 'subscriptions.json');
 const AI_USAGE_STORE_PATH = path.join(QUOTA_STORE_DIR, 'ai-usage.json');
+const WEBHOOK_LOG_STORE_PATH = path.join(QUOTA_STORE_DIR, 'dodo-webhooks.json');
 const GUEST_SECRET_PATH = path.join(QUOTA_STORE_DIR, 'guest-secret');
 const MAX_QUOTA_KEYS = 10_000;
+const MAX_WEBHOOK_LOG_ENTRIES = 100;
+const MAX_WEBHOOK_STREAMS_PER_USER = 5;
+const WEBHOOK_HEARTBEAT_MS = 25_000;
 const DODO_LIVE_API_BASE = 'https://live.dodopayments.com';
 const DODO_TEST_API_BASE = 'https://test.dodopayments.com';
 const DODO_WEBHOOK_TOLERANCE_SEC = 300;
@@ -950,6 +954,379 @@ async function syncSubscriptionFromDodo(
 
 loadSubscriptionStore();
 
+type WebhookEventSource = 'webhook' | 'verify_return';
+type WebhookEventOutcome =
+  | 'processed'
+  | 'ignored'
+  | 'duplicate'
+  | 'invalid_signature'
+  | 'malformed_payload'
+  | 'unconfigured'
+  | 'error';
+
+interface StoredWebhookEvent {
+  id: string;
+  webhookId: string;
+  source: WebhookEventSource;
+  receivedAt: number;
+  eventType: string;
+  outcome: WebhookEventOutcome;
+  httpStatus: number;
+  duplicate: boolean;
+  signatureVerified: boolean;
+  subscriptionId: string | null;
+  customerId: string | null;
+  paymentId: string | null;
+  subscriptionStatus: SubscriptionStatusValue | null;
+  interval: BillingInterval | null;
+  currentPeriodEnd: number | null;
+  cancelAtPeriodEnd: boolean | null;
+  amountDisplay: string | null;
+  currency: string | null;
+  customerEmailMasked: string | null;
+  summary: string;
+  errorReason: string | null;
+  targetUid: string | null;
+  customerEmailHash: string | null;
+}
+
+const VALID_WEBHOOK_OUTCOMES = new Set<WebhookEventOutcome>([
+  'processed',
+  'ignored',
+  'duplicate',
+  'invalid_signature',
+  'malformed_payload',
+  'unconfigured',
+  'error',
+]);
+
+interface WebhookStreamClient {
+  id: string;
+  user: VerifiedUser;
+  isAdmin: boolean;
+  res: Response;
+}
+
+let webhookEvents: StoredWebhookEvent[] = [];
+const webhookStreamClients = new Set<WebhookStreamClient>();
+
+function maskEmail(raw: string | undefined | null): string | null {
+  const email = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (!email || !email.includes('@')) return null;
+  const [local, domain] = email.split('@');
+  if (!local || !domain) return null;
+  const prefix = local.length <= 2 ? local[0] : local.slice(0, 2);
+  return `${prefix}***@${domain}`;
+}
+
+function hashEmailForMatch(raw: string | undefined | null): string | null {
+  const email = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (!email || !email.includes('@')) return null;
+  return sha256(email).slice(0, 32);
+}
+
+function formatPaymentAmount(rawAmount: unknown, rawCurrency: unknown): {
+  amountDisplay: string | null;
+  currency: string | null;
+} {
+  const currency =
+    typeof rawCurrency === 'string' && /^[A-Za-z]{3}$/.test(rawCurrency.trim())
+      ? rawCurrency.trim().toUpperCase()
+      : null;
+  if (typeof rawAmount !== 'number' || !Number.isFinite(rawAmount) || rawAmount < 0) {
+    return { amountDisplay: null, currency };
+  }
+  const major = rawAmount / 100;
+  try {
+    const formatted = currency
+      ? new Intl.NumberFormat('en-US', { style: 'currency', currency }).format(major)
+      : major.toFixed(2);
+    return { amountDisplay: formatted, currency };
+  } catch {
+    return {
+      amountDisplay: currency ? `${currency} ${major.toFixed(2)}` : major.toFixed(2),
+      currency,
+    };
+  }
+}
+
+function getBillingAdminEmails(): Set<string> {
+  const raw = process.env.BILLING_ADMIN_EMAILS?.trim() ?? '';
+  const admins = new Set<string>();
+  for (const part of raw.split(',')) {
+    const normalized = part.trim().toLowerCase();
+    if (normalized && normalized.includes('@')) {
+      admins.add(normalized);
+    }
+  }
+  return admins;
+}
+
+function isBillingAdmin(user: VerifiedUser | null): boolean {
+  if (!user?.email) return false;
+  return getBillingAdminEmails().has(user.email.trim().toLowerCase());
+}
+
+function loadWebhookLogStore(): void {
+  try {
+    if (!fs.existsSync(WEBHOOK_LOG_STORE_PATH)) return;
+    const raw = JSON.parse(fs.readFileSync(WEBHOOK_LOG_STORE_PATH, 'utf8')) as {
+      events?: unknown;
+    };
+    if (!Array.isArray(raw?.events)) return;
+    webhookEvents = raw.events
+      .filter((entry): entry is StoredWebhookEvent => {
+        if (!entry || typeof entry !== 'object') return false;
+        const e = entry as Record<string, unknown>;
+        return (
+          typeof e.id === 'string' &&
+          typeof e.eventType === 'string' &&
+          typeof e.receivedAt === 'number' &&
+          VALID_WEBHOOK_OUTCOMES.has(e.outcome as WebhookEventOutcome)
+        );
+      })
+      .slice(0, MAX_WEBHOOK_LOG_ENTRIES);
+  } catch {
+    // ignore corrupted log store
+  }
+}
+
+function flushWebhookLogStore(): void {
+  try {
+    fs.mkdirSync(QUOTA_STORE_DIR, { recursive: true });
+    const tmpPath = `${WEBHOOK_LOG_STORE_PATH}.tmp`;
+    fs.writeFileSync(
+      tmpPath,
+      JSON.stringify({ version: 1, events: webhookEvents.slice(0, MAX_WEBHOOK_LOG_ENTRIES) }),
+      { encoding: 'utf8', mode: 0o600 }
+    );
+    fs.renameSync(tmpPath, WEBHOOK_LOG_STORE_PATH);
+  } catch {
+    // non-fatal on read-only or ephemeral filesystems
+  }
+}
+
+function sanitizeWebhookEventForClient(event: StoredWebhookEvent) {
+  return {
+    id: event.id,
+    webhookId: event.webhookId,
+    source: event.source,
+    receivedAt: event.receivedAt,
+    eventType: event.eventType,
+    outcome: event.outcome,
+    httpStatus: event.httpStatus,
+    duplicate: event.duplicate,
+    signatureVerified: event.signatureVerified,
+    subscriptionId: event.subscriptionId,
+    customerId: event.customerId,
+    paymentId: event.paymentId,
+    subscriptionStatus: event.subscriptionStatus,
+    interval: event.interval,
+    currentPeriodEnd: event.currentPeriodEnd,
+    cancelAtPeriodEnd: event.cancelAtPeriodEnd,
+    amountDisplay: event.amountDisplay,
+    currency: event.currency,
+    customerEmailMasked: event.customerEmailMasked,
+    summary: event.summary,
+    errorReason: event.errorReason,
+  };
+}
+
+function canUserViewWebhookEvent(
+  event: StoredWebhookEvent,
+  user: VerifiedUser,
+  isAdmin: boolean
+): boolean {
+  if (isAdmin) return true;
+  if (event.targetUid && event.targetUid === user.uid) return true;
+  const sub = subscriptionByUid.get(user.uid);
+  if (sub?.customerId && event.customerId && sub.customerId === event.customerId) {
+    return true;
+  }
+  const userEmailHash = hashEmailForMatch(user.email);
+  if (userEmailHash && event.customerEmailHash && userEmailHash === event.customerEmailHash) {
+    return true;
+  }
+  return false;
+}
+
+function getWebhookConfigSummary() {
+  const cfg = getDodoConfig();
+  return {
+    configured: cfg.configured,
+    webhookKeyConfigured: Boolean(cfg.webhookKey),
+    apiKeyConfigured: Boolean(cfg.apiKey),
+    environment: cfg.environment as 'test_mode' | 'live_mode',
+    endpointPath: '/api/billing/webhook',
+  };
+}
+
+function buildWebhookStats(visibleEvents: StoredWebhookEvent[]) {
+  let processed = 0;
+  let ignored = 0;
+  let duplicate = 0;
+  let failed = 0;
+  let lastWebhookAt: number | null = null;
+  let lastSuccessAt: number | null = null;
+
+  for (const ev of visibleEvents) {
+    if (lastWebhookAt === null || ev.receivedAt > lastWebhookAt) {
+      lastWebhookAt = ev.receivedAt;
+    }
+    if (ev.outcome === 'processed') {
+      processed += 1;
+      if (lastSuccessAt === null || ev.receivedAt > lastSuccessAt) {
+        lastSuccessAt = ev.receivedAt;
+      }
+    } else if (ev.outcome === 'ignored') {
+      ignored += 1;
+    } else if (ev.outcome === 'duplicate') {
+      duplicate += 1;
+    } else {
+      failed += 1;
+    }
+  }
+
+  let invalidSignatureCount = 0;
+  let malformedCount = 0;
+  let globalLastWebhookAt: number | null = lastWebhookAt;
+  for (const ev of webhookEvents) {
+    if (ev.source === 'webhook' && (globalLastWebhookAt === null || ev.receivedAt > globalLastWebhookAt)) {
+      globalLastWebhookAt = ev.receivedAt;
+    }
+    if (ev.outcome === 'invalid_signature') invalidSignatureCount += 1;
+    if (ev.outcome === 'malformed_payload') malformedCount += 1;
+  }
+
+  return {
+    total: visibleEvents.length,
+    processed,
+    ignored,
+    duplicate,
+    failed,
+    invalidSignatureCount,
+    malformedCount,
+    lastWebhookAt: globalLastWebhookAt,
+    lastSuccessAt,
+  };
+}
+
+function buildWebhookLogResponse(
+  user: VerifiedUser,
+  options?: { outcome?: string; search?: string; limit?: number }
+) {
+  const admin = isBillingAdmin(user);
+  const authorizedEvents = webhookEvents.filter((ev) => canUserViewWebhookEvent(ev, user, admin));
+  const stats = buildWebhookStats(authorizedEvents);
+
+  const outcomeFilter =
+    typeof options?.outcome === 'string' ? options.outcome.trim().toLowerCase() : '';
+  const searchFilter =
+    typeof options?.search === 'string' ? options.search.trim().toLowerCase().slice(0, 80) : '';
+  const limit = Math.min(Math.max(1, options?.limit ?? 50), MAX_WEBHOOK_LOG_ENTRIES);
+
+  const filtered = authorizedEvents
+    .filter((ev) => {
+      if (outcomeFilter && outcomeFilter !== 'all') {
+        if (outcomeFilter === 'failed') {
+          if (
+            ev.outcome !== 'invalid_signature' &&
+            ev.outcome !== 'malformed_payload' &&
+            ev.outcome !== 'unconfigured' &&
+            ev.outcome !== 'error'
+          ) {
+            return false;
+          }
+        } else if (ev.outcome !== outcomeFilter) {
+          return false;
+        }
+      }
+      if (searchFilter) {
+        const hay = [
+          ev.eventType,
+          ev.webhookId,
+          ev.subscriptionId ?? '',
+          ev.customerId ?? '',
+          ev.paymentId ?? '',
+          ev.subscriptionStatus ?? '',
+          ev.summary,
+          ev.outcome,
+        ]
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(searchFilter)) return false;
+      }
+      return true;
+    })
+    .slice(0, limit)
+    .map(sanitizeWebhookEventForClient);
+
+  return {
+    scope: (admin ? 'all' : 'account') as 'all' | 'account',
+    config: getWebhookConfigSummary(),
+    stats,
+    events: filtered,
+  };
+}
+
+function hasProcessedWebhookId(webhookId: string): boolean {
+  if (!webhookId || webhookId === 'unknown') return false;
+  return webhookEvents.some(
+    (ev) =>
+      ev.source === 'webhook' &&
+      ev.webhookId === webhookId &&
+      (ev.outcome === 'processed' || ev.outcome === 'ignored')
+  );
+}
+
+function broadcastWebhookEvent(event: StoredWebhookEvent): void {
+  if (webhookStreamClients.size === 0) return;
+  const sanitized = sanitizeWebhookEventForClient(event);
+  for (const client of webhookStreamClients) {
+    if (client.res.writableEnded || client.res.destroyed) {
+      webhookStreamClients.delete(client);
+      continue;
+    }
+    const visible = canUserViewWebhookEvent(event, client.user, client.isAdmin);
+    const authorizedEvents = webhookEvents.filter((ev) =>
+      canUserViewWebhookEvent(ev, client.user, client.isAdmin)
+    );
+    const stats = buildWebhookStats(authorizedEvents);
+    try {
+      if (visible) {
+        client.res.write(
+          `event: webhook_event\ndata: ${JSON.stringify({ event: sanitized, stats })}\n\n`
+        );
+      } else {
+        // Still push aggregate delivery stats without disclosing another user's event details
+        client.res.write(`event: webhook_stats\ndata: ${JSON.stringify({ stats })}\n\n`);
+      }
+    } catch {
+      webhookStreamClients.delete(client);
+    }
+  }
+}
+
+function recordWebhookEvent(
+  input: Omit<StoredWebhookEvent, 'id' | 'receivedAt'> & { receivedAt?: number }
+): StoredWebhookEvent {
+  const entry: StoredWebhookEvent = {
+    ...input,
+    id: `whlog_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`,
+    receivedAt: input.receivedAt ?? Date.now(),
+    webhookId: clampString(input.webhookId, 128) || 'unknown',
+    eventType: clampString(input.eventType, 96) || 'unknown',
+    summary: clampString(input.summary, 280),
+    errorReason: input.errorReason ? clampString(input.errorReason, 200) : null,
+  };
+  webhookEvents = [entry, ...webhookEvents].slice(0, MAX_WEBHOOK_LOG_ENTRIES);
+  flushWebhookLogStore();
+  broadcastWebhookEvent(entry);
+  return entry;
+}
+
+loadWebhookLogStore();
+
 function sha256(val: string): string {
   return crypto.createHash('sha256').update(val).digest('hex');
 }
@@ -1416,13 +1793,10 @@ export function createApiApp(options?: {
     express.raw({ type: 'application/json', limit: '256kb' }),
     async (req: Request, res: Response) => {
       const cfg = getDodoConfig();
-      if (!cfg.webhookKey) {
-        res.status(503).json({ error: 'Dodo Payments webhook key is not configured.' });
-        return;
-      }
-      const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.from('');
       const webhookId =
-        typeof req.headers['webhook-id'] === 'string' ? req.headers['webhook-id'] : undefined;
+        typeof req.headers['webhook-id'] === 'string'
+          ? req.headers['webhook-id'].trim().slice(0, 128)
+          : '';
       const webhookTimestamp =
         typeof req.headers['webhook-timestamp'] === 'string'
           ? req.headers['webhook-timestamp']
@@ -1431,40 +1805,292 @@ export function createApiApp(options?: {
         typeof req.headers['webhook-signature'] === 'string'
           ? req.headers['webhook-signature']
           : undefined;
+
+      if (!cfg.webhookKey) {
+        recordWebhookEvent({
+          webhookId: webhookId || 'unknown',
+          source: 'webhook',
+          eventType: 'webhook.unconfigured',
+          outcome: 'unconfigured',
+          httpStatus: 503,
+          duplicate: false,
+          signatureVerified: false,
+          subscriptionId: null,
+          customerId: null,
+          paymentId: null,
+          subscriptionStatus: null,
+          interval: null,
+          currentPeriodEnd: null,
+          cancelAtPeriodEnd: null,
+          amountDisplay: null,
+          currency: null,
+          customerEmailMasked: null,
+          summary: 'Delivery rejected because DODO_PAYMENTS_WEBHOOK_KEY is not configured.',
+          errorReason: 'Dodo Payments webhook key is not configured.',
+          targetUid: null,
+          customerEmailHash: null,
+        });
+        res.status(503).json({ error: 'Dodo Payments webhook key is not configured.' });
+        return;
+      }
+
+      const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.from('');
       if (
         !verifyDodoWebhookSignature(
           rawBody,
-          { webhookId, webhookTimestamp, webhookSignature },
+          { webhookId: webhookId || undefined, webhookTimestamp, webhookSignature },
           cfg.webhookKey
         )
       ) {
+        recordWebhookEvent({
+          webhookId: webhookId || 'unknown',
+          source: 'webhook',
+          eventType: 'signature.failed',
+          outcome: 'invalid_signature',
+          httpStatus: 400,
+          duplicate: false,
+          signatureVerified: false,
+          subscriptionId: null,
+          customerId: null,
+          paymentId: null,
+          subscriptionStatus: null,
+          interval: null,
+          currentPeriodEnd: null,
+          cancelAtPeriodEnd: null,
+          amountDisplay: null,
+          currency: null,
+          customerEmailMasked: null,
+          summary: 'Webhook rejected — HMAC-SHA256 signature verification failed.',
+          errorReason: 'Invalid or expired Standard Webhooks signature.',
+          targetUid: null,
+          customerEmailHash: null,
+        });
         res.status(400).json({ error: 'Invalid Dodo webhook signature.' });
         return;
       }
+
       let event: any;
       try {
         event = JSON.parse(rawBody.toString('utf8'));
       } catch {
+        recordWebhookEvent({
+          webhookId: webhookId || 'unknown',
+          source: 'webhook',
+          eventType: 'payload.malformed',
+          outcome: 'malformed_payload',
+          httpStatus: 400,
+          duplicate: false,
+          signatureVerified: true,
+          subscriptionId: null,
+          customerId: null,
+          paymentId: null,
+          subscriptionStatus: null,
+          interval: null,
+          currentPeriodEnd: null,
+          cancelAtPeriodEnd: null,
+          amountDisplay: null,
+          currency: null,
+          customerEmailMasked: null,
+          summary: 'Signed webhook body could not be parsed as JSON.',
+          errorReason: 'Malformed webhook payload.',
+          targetUid: null,
+          customerEmailHash: null,
+        });
         res.status(400).json({ error: 'Malformed webhook payload.' });
         return;
       }
 
+      const rawType = typeof event?.type === 'string' ? event.type.trim().toLowerCase() : 'unknown';
+      const obj = event?.data && typeof event.data === 'object' ? event.data : null;
+      const objSubId =
+        typeof obj?.subscription_id === 'string'
+          ? obj.subscription_id
+          : rawType.startsWith('subscription.') && typeof obj?.id === 'string'
+          ? obj.id
+          : null;
+      const objPaymentId =
+        typeof obj?.payment_id === 'string'
+          ? obj.payment_id
+          : rawType.startsWith('payment.') && typeof obj?.id === 'string'
+          ? obj.id
+          : null;
+      const objCustomerId =
+        typeof obj?.customer_id === 'string'
+          ? obj.customer_id
+          : typeof obj?.customer?.customer_id === 'string'
+          ? obj.customer.customer_id
+          : typeof obj?.customer?.id === 'string'
+          ? obj.customer.id
+          : null;
+      const objEmail = typeof obj?.customer?.email === 'string' ? obj.customer.email : null;
+      const objMetaUid =
+        typeof obj?.metadata?.firebase_uid === 'string' ? obj.metadata.firebase_uid.trim() : null;
+      const amountInfo = formatPaymentAmount(
+        obj?.total_amount ?? obj?.amount,
+        obj?.currency
+      );
+
+      if (webhookId && hasProcessedWebhookId(webhookId)) {
+        const matchedUid =
+          objMetaUid ||
+          (objCustomerId ? findUidByCustomerId(objCustomerId) : null) ||
+          (objEmail ? findUidByEmail(objEmail) : null);
+        recordWebhookEvent({
+          webhookId,
+          source: 'webhook',
+          eventType: rawType,
+          outcome: 'duplicate',
+          httpStatus: 200,
+          duplicate: true,
+          signatureVerified: true,
+          subscriptionId: objSubId,
+          customerId: objCustomerId,
+          paymentId: objPaymentId,
+          subscriptionStatus: obj?.status ? normalizeSubscriptionStatus(obj.status) : null,
+          interval: resolveIntervalFromProductId(
+            typeof obj?.product_id === 'string'
+              ? obj.product_id
+              : typeof obj?.product_cart?.[0]?.product_id === 'string'
+              ? obj.product_cart[0].product_id
+              : undefined
+          ),
+          currentPeriodEnd:
+            parseDodoDateMs(obj?.next_billing_date) ?? parseDodoDateMs(obj?.expires_at),
+          cancelAtPeriodEnd:
+            typeof obj?.cancel_at_next_billing_date === 'boolean'
+              ? obj.cancel_at_next_billing_date
+              : null,
+          amountDisplay: amountInfo.amountDisplay,
+          currency: amountInfo.currency,
+          customerEmailMasked: maskEmail(objEmail),
+          summary: `Duplicate delivery skipped (${rawType} already processed).`,
+          errorReason: null,
+          targetUid: matchedUid || null,
+          customerEmailHash: hashEmailForMatch(objEmail),
+        });
+        res.json({ received: true, duplicate: true });
+        return;
+      }
+
       try {
-        const type = typeof event?.type === 'string' ? event.type.toLowerCase() : '';
-        const obj = event?.data;
-        if (type.startsWith('subscription.') && obj && typeof obj === 'object') {
-          applyDodoSubscriptionObject(obj);
-        } else if (type === 'payment.succeeded' && typeof obj?.subscription_id === 'string' && cfg.apiKey) {
+        let updatedRecord: StoredSubscription | null = null;
+        let outcome: WebhookEventOutcome = 'ignored';
+        let summary = `Verified ${rawType} event (no subscription state change).`;
+        let targetUid: string | null =
+          objMetaUid ||
+          (objCustomerId ? findUidByCustomerId(objCustomerId) : null) ||
+          (objEmail ? findUidByEmail(objEmail) : null);
+        let customerEmail = objEmail;
+
+        if (rawType.startsWith('subscription.') && obj) {
+          updatedRecord = applyDodoSubscriptionObject(obj);
+          if (updatedRecord) {
+            outcome = 'processed';
+            targetUid = updatedRecord.uid;
+            customerEmail = updatedRecord.email || customerEmail;
+            summary = `Subscription ${updatedRecord.status}${
+              updatedRecord.interval ? ` (${updatedRecord.interval})` : ''
+            }${updatedRecord.cancelAtPeriodEnd ? ' · cancels at period end' : ''}.`;
+          } else {
+            summary = `No matching LinkGuard account found for ${rawType}.`;
+          }
+        } else if (rawType === 'payment.succeeded' && typeof obj?.subscription_id === 'string' && cfg.apiKey) {
           const subRes = await dodoRequest(
             'GET',
             `/subscriptions/${encodeURIComponent(obj.subscription_id)}`
           );
           if (subRes.ok) {
-            applyDodoSubscriptionObject(subRes.data);
+            updatedRecord = applyDodoSubscriptionObject(subRes.data);
+            if (updatedRecord) {
+              outcome = 'processed';
+              targetUid = updatedRecord.uid;
+              customerEmail = updatedRecord.email || customerEmail;
+              summary = `Payment succeeded${
+                amountInfo.amountDisplay ? ` (${amountInfo.amountDisplay})` : ''
+              } — synced subscription to ${updatedRecord.status}.`;
+            } else {
+              summary = `Payment succeeded${
+                amountInfo.amountDisplay ? ` (${amountInfo.amountDisplay})` : ''
+              }, but no matching account was linked.`;
+            }
+          } else {
+            summary = `Payment succeeded, but Dodo subscription lookup returned HTTP ${subRes.status}.`;
           }
+        } else if (rawType === 'payment.succeeded') {
+          summary = `Payment succeeded${
+            amountInfo.amountDisplay ? ` (${amountInfo.amountDisplay})` : ''
+          } — no subscription sync needed.`;
         }
+
+        recordWebhookEvent({
+          webhookId: webhookId || 'unknown',
+          source: 'webhook',
+          eventType: rawType,
+          outcome,
+          httpStatus: 200,
+          duplicate: false,
+          signatureVerified: true,
+          subscriptionId: updatedRecord?.subscriptionId || objSubId,
+          customerId: updatedRecord?.customerId || objCustomerId,
+          paymentId: objPaymentId,
+          subscriptionStatus:
+            updatedRecord?.status ?? (obj?.status ? normalizeSubscriptionStatus(obj.status) : null),
+          interval:
+            updatedRecord?.interval ??
+            resolveIntervalFromProductId(
+              typeof obj?.product_id === 'string'
+                ? obj.product_id
+                : typeof obj?.product_cart?.[0]?.product_id === 'string'
+                ? obj.product_cart[0].product_id
+                : undefined
+            ),
+          currentPeriodEnd:
+            updatedRecord?.currentPeriodEnd ??
+            parseDodoDateMs(obj?.next_billing_date) ??
+            parseDodoDateMs(obj?.expires_at),
+          cancelAtPeriodEnd:
+            updatedRecord !== null
+              ? updatedRecord.cancelAtPeriodEnd
+              : typeof obj?.cancel_at_next_billing_date === 'boolean'
+              ? obj.cancel_at_next_billing_date
+              : null,
+          amountDisplay: amountInfo.amountDisplay,
+          currency: amountInfo.currency,
+          customerEmailMasked: maskEmail(customerEmail),
+          summary,
+          errorReason: null,
+          targetUid: targetUid || null,
+          customerEmailHash: hashEmailForMatch(customerEmail),
+        });
         res.json({ received: true });
-      } catch {
+      } catch (err: any) {
+        recordWebhookEvent({
+          webhookId: webhookId || 'unknown',
+          source: 'webhook',
+          eventType: rawType,
+          outcome: 'error',
+          httpStatus: 500,
+          duplicate: false,
+          signatureVerified: true,
+          subscriptionId: objSubId,
+          customerId: objCustomerId,
+          paymentId: objPaymentId,
+          subscriptionStatus: obj?.status ? normalizeSubscriptionStatus(obj.status) : null,
+          interval: null,
+          currentPeriodEnd: null,
+          cancelAtPeriodEnd: null,
+          amountDisplay: amountInfo.amountDisplay,
+          currency: amountInfo.currency,
+          customerEmailMasked: maskEmail(objEmail),
+          summary: `Server error while processing ${rawType}.`,
+          errorReason: typeof err?.message === 'string' ? err.message : 'Webhook processing failed.',
+          targetUid:
+            objMetaUid ||
+            (objCustomerId ? findUidByCustomerId(objCustomerId) : null) ||
+            (objEmail ? findUidByEmail(objEmail) : null) ||
+            null,
+          customerEmailHash: hashEmailForMatch(objEmail),
+        });
         res.status(500).json({ error: 'Webhook processing failed.' });
       }
     }
@@ -1783,7 +2409,131 @@ export function createApiApp(options?: {
     }
 
     const record = applyDodoSubscriptionObject(sub, verifiedUser.uid, verifiedUser.email);
+    if (record) {
+      recordWebhookEvent({
+        webhookId: `verify_${subscriptionId.slice(0, 48)}`,
+        source: 'verify_return',
+        eventType: 'subscription.verified',
+        outcome: 'processed',
+        httpStatus: 200,
+        duplicate: false,
+        signatureVerified: true,
+        subscriptionId: record.subscriptionId || subscriptionId,
+        customerId: record.customerId || null,
+        paymentId: null,
+        subscriptionStatus: record.status,
+        interval: record.interval,
+        currentPeriodEnd: record.currentPeriodEnd,
+        cancelAtPeriodEnd: record.cancelAtPeriodEnd,
+        amountDisplay: null,
+        currency: null,
+        customerEmailMasked: maskEmail(record.email || verifiedUser.email),
+        summary: `Verified checkout return — subscription ${record.status}${
+          record.interval ? ` (${record.interval})` : ''
+        }.`,
+        errorReason: null,
+        targetUid: verifiedUser.uid,
+        customerEmailHash: hashEmailForMatch(record.email || verifiedUser.email),
+      });
+    }
     res.json({ subscription: toSubscriptionSnapshot(record) });
+  });
+
+  // Dodo webhook event log & status viewer (requires auth; per-user isolated unless BILLING_ADMIN_EMAILS)
+  app.get('/api/billing/webhooks', async (req: Request, res: Response) => {
+    const authHeader = req.headers.authorization;
+    const verifiedUser =
+      authHeader && authHeader.startsWith('Bearer ')
+        ? await verifyUserBearer(authHeader.slice(7).trim())
+        : null;
+    if (!verifiedUser) {
+      res.status(401).json({
+        code: 'AUTH_REQUIRED',
+        error: 'Sign in with Google to inspect Dodo Payments webhook events.',
+      });
+      return;
+    }
+
+    const rl = checkRateLimit(`whlog:${verifiedUser.uid}`, 60);
+    if (!rl.allowed) {
+      res.setHeader('Retry-After', String(rl.retryAfterSec));
+      res.status(429).json({ error: `Rate limit reached. Try again in ${rl.retryAfterSec}s.` });
+      return;
+    }
+
+    const rawOutcome = typeof req.query.outcome === 'string' ? req.query.outcome : undefined;
+    const rawSearch = typeof req.query.search === 'string' ? req.query.search : undefined;
+    const rawLimit =
+      typeof req.query.limit === 'string' ? Number.parseInt(req.query.limit, 10) : 50;
+    const limit = Number.isFinite(rawLimit) ? rawLimit : 50;
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(buildWebhookLogResponse(verifiedUser, { outcome: rawOutcome, search: rawSearch, limit }));
+  });
+
+  // Real-time SSE stream for Dodo webhook events (uses Authorization Bearer header via fetch stream)
+  app.get('/api/billing/webhooks/stream', async (req: Request, res: Response) => {
+    const authHeader = req.headers.authorization;
+    const verifiedUser =
+      authHeader && authHeader.startsWith('Bearer ')
+        ? await verifyUserBearer(authHeader.slice(7).trim())
+        : null;
+    if (!verifiedUser) {
+      res.status(401).json({
+        code: 'AUTH_REQUIRED',
+        error: 'Sign in with Google to stream live Dodo Payments webhook events.',
+      });
+      return;
+    }
+
+    let existingForUser = 0;
+    for (const c of webhookStreamClients) {
+      if (c.user.uid === verifiedUser.uid) existingForUser += 1;
+    }
+    if (existingForUser >= MAX_WEBHOOK_STREAMS_PER_USER) {
+      res.status(429).json({
+        error: 'Too many open webhook log streams for this account. Close another tab and retry.',
+      });
+      return;
+    }
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const client: WebhookStreamClient = {
+      id: `whsse_${crypto.randomBytes(6).toString('hex')}`,
+      user: verifiedUser,
+      isAdmin: isBillingAdmin(verifiedUser),
+      res,
+    };
+    webhookStreamClients.add(client);
+
+    const initial = buildWebhookLogResponse(verifiedUser, { limit: MAX_WEBHOOK_LOG_ENTRIES });
+    res.write(`event: webhook_init\ndata: ${JSON.stringify(initial)}\n\n`);
+
+    const heartbeat = setInterval(() => {
+      if (res.writableEnded || res.destroyed) {
+        clearInterval(heartbeat);
+        webhookStreamClients.delete(client);
+        return;
+      }
+      try {
+        res.write(': ping\n\n');
+      } catch {
+        clearInterval(heartbeat);
+        webhookStreamClients.delete(client);
+      }
+    }, WEBHOOK_HEARTBEAT_MS);
+
+    const cleanup = () => {
+      clearInterval(heartbeat);
+      webhookStreamClients.delete(client);
+    };
+    req.on('close', cleanup);
+    res.on('close', cleanup);
   });
 
   // Shared guest quota status endpoints (does not consume quota)
@@ -2345,6 +3095,15 @@ export function resetQuotaStateForTests(): void {
   dodoSyncThrottleByUid.clear();
   aiUsageByUid.clear();
   globalAiDaily = { dayKey: '', used: 0 };
+  webhookEvents = [];
+  for (const client of webhookStreamClients) {
+    try {
+      if (!client.res.writableEnded) client.res.end();
+    } catch {
+      // ignore teardown errors in tests
+    }
+  }
+  webhookStreamClients.clear();
 }
 
 async function startServer() {

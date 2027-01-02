@@ -189,6 +189,48 @@ declare namespace chrome {
       addRules?: Rule[];
     }): Promise<void>;
   }
+
+  namespace offscreen {
+    enum Reason {
+      AUDIO_PLAYBACK = 'AUDIO_PLAYBACK',
+    }
+    interface CreateParameters {
+      url: string;
+      reasons: Reason[] | string[];
+      justification: string;
+    }
+    function createDocument(parameters: CreateParameters): Promise<void>;
+    function hasDocument(): Promise<boolean>;
+    function closeDocument(): Promise<void>;
+  }
+
+  namespace sidePanel {
+    interface OpenOptions {
+      tabId?: number;
+      windowId?: number;
+    }
+    function open(options: OpenOptions): Promise<void>;
+    function setPanelBehavior(behavior: { openPanelOnActionClick?: boolean }): Promise<void>;
+  }
+
+  namespace contextMenus {
+    interface CreateProperties {
+      id?: string;
+      title?: string;
+      contexts?: string[];
+    }
+    interface OnClickData {
+      menuItemId: string | number;
+      linkUrl?: string;
+      pageUrl?: string;
+      srcUrl?: string;
+    }
+    function removeAll(callback?: () => void): void;
+    function create(createProperties: CreateProperties, callback?: () => void): string | number;
+    const onClicked: {
+      addListener(callback: (info: OnClickData, tab?: tabs.Tab) => void): void;
+    };
+  }
 }
 
 interface Window {

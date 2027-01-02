@@ -9,7 +9,7 @@ import {
   isValidExtensionToken,
 } from '../engine/extensionAuth';
 import { SCAREWARE_PHRASES } from '../engine/riskEngine';
-import { PageScanReport, RiskAssessment } from '../types/linkguard';
+import { BitbAlert, PageScanReport, RiskAssessment } from '../types/linkguard';
 
 const CHANNEL = '__LINKGUARD_PAGEGUARD__';
 let scanTimer: ReturnType<typeof setTimeout> | null = null;
@@ -106,6 +106,77 @@ function scanClickjackOverlays(shouldNeutralize: boolean): PageScanReport['click
   return results;
 }
 
+const BITB_SSO_HOST_RE =
+  /\b(accounts\.google\.com|login\.microsoftonline\.com|login\.live\.com|appleid\.apple\.com|github\.com\/login|www\.paypal\.com|paypal\.com\/signin|facebook\.com\/login|sso\.[a-z0-9-]+\.[a-z]{2,})\b/i;
+
+const FAKE_HTTPS_URL_RE = /https:\/\/([a-z0-9-]+(?:\.[a-z0-9-]+)+)/i;
+
+function scanBitbModals(currentRootDomain: string): BitbAlert[] {
+  const alerts: BitbAlert[] = [];
+  const seenUrls = new Set<string>();
+  const candidates = document.querySelectorAll<HTMLElement>('div, section, aside, article, dialog');
+
+  for (const el of candidates) {
+    if (alerts.length >= 3) break;
+    if (el.id === 'linkguard-modal-host' || el.id === 'linkguard-toast-host') continue;
+    if (el.closest('#linkguard-modal-host, #linkguard-toast-host')) continue;
+
+    const style = window.getComputedStyle(el);
+    if (style.position !== 'fixed' && style.position !== 'absolute') continue;
+    if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity || '1') < 0.5) continue;
+
+    const zIndex = parseInt(style.zIndex || '0', 10);
+    if (Number.isNaN(zIndex) || zIndex < 50) continue;
+
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 220 || rect.width > 760 || rect.height < 180 || rect.height > 860) continue;
+
+    // Must contain either a login/credential input or a realistic window-control chrome cluster
+    const hasCredentialInput = Boolean(
+      el.querySelector(
+        'input[type="password"], input[type="email"], input[autocomplete="username"], input[autocomplete="current-password"]'
+      )
+    );
+    const hasWindowChrome = Boolean(
+      el.querySelector(
+        '[aria-label*="minimize" i], [aria-label*="maximize" i], [title*="minimize" i], [title*="maximize" i]'
+      )
+    );
+    if (!hasCredentialInput && !hasWindowChrome) continue;
+
+    // Inspect only the upper portion (top 140px) or header bar text for spoofed address bar URLs
+    const textSample = (el.innerText || '').slice(0, 600);
+    const urlMatch = textSample.match(FAKE_HTTPS_URL_RE) ?? textSample.match(BITB_SSO_HOST_RE);
+    if (!urlMatch) continue;
+
+    const fakeHostRaw = (urlMatch[1] || urlMatch[0]).replace(/^https?:\/\//i, '').split(/[/?#]/)[0].toLowerCase();
+    const { rootDomain: fakeRoot } = extractDomainParts(fakeHostRaw);
+    if (!fakeRoot || fakeRoot === currentRootDomain) continue;
+
+    // Avoid generic doc/code blocks that happen to contain URLs without a credential form
+    const hasLockOrChromeText = /[\u{1F512}\u{1F510}]|secure\s*connection|\b(close|minimize|maximize)\b/iu.test(
+      textSample
+    );
+    if (!hasCredentialInput && !hasWindowChrome && !hasLockOrChromeText) continue;
+
+    // Require strong BitB pairing: fake foreign URL inside floating modal + credential input or chrome controls
+    const fakeUrl = urlMatch[0].startsWith('http') ? urlMatch[0].slice(0, 90) : `https://${fakeHostRaw}`;
+    if (seenUrls.has(fakeUrl)) continue;
+    seenUrls.add(fakeUrl);
+
+    const claimedBrand = findBrandInTitle(`${fakeHostRaw} sign in`, currentRootDomain)?.name;
+    alerts.push({
+      claimedBrand,
+      fakeUrl,
+      reason: hasCredentialInput
+        ? `Floating overlay displays "${fakeUrl}" with credential inputs while hosted on "${currentRootDomain}".`
+        : `Floating overlay mimics browser window chrome for "${fakeUrl}" on "${currentRootDomain}".`,
+    });
+  }
+
+  return alerts;
+}
+
 function collectPageReport(): PageScanReport {
   const { rootDomain } = extractDomainParts(window.location.hostname);
 
@@ -172,6 +243,9 @@ function collectPageReport(): PageScanReport {
   // Clickjacking overlay check
   const clickjackOverlays = scanClickjackOverlays(neutralizeEnabled);
 
+  // Browser-in-the-Browser (BitB) fake popup scan
+  const bitbAlerts = scanBitbModals(rootDomain);
+
   return {
     url: window.location.href,
     title: document.title || '',
@@ -182,6 +256,7 @@ function collectPageReport(): PageScanReport {
     titleBrandMismatch,
     scarewareMatches,
     clickjackOverlays,
+    bitbAlerts,
     scannedAt: Date.now(),
   };
 }

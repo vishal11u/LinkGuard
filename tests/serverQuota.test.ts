@@ -553,4 +553,159 @@ describe('Server Quota, AI Subscription Paywall & Dodo Webhook Safeguards', () =
       assert.equal(u2Call2.json.code, 'AI_GLOBAL_LIMIT_REACHED');
     });
   });
+
+  it('logs Dodo webhook deliveries, isolates per-user logs, supports admin view, and streams SSE updates', async () => {
+    const rawSecret = crypto.randomBytes(24).toString('base64');
+    const prevWebhookKey = process.env.DODO_PAYMENTS_WEBHOOK_KEY;
+    const prevAdmins = process.env.BILLING_ADMIN_EMAILS;
+    const prevMonthly = process.env.DODO_PRODUCT_MONTHLY;
+    process.env.DODO_PAYMENTS_WEBHOOK_KEY = `whsec_${rawSecret}`;
+    process.env.BILLING_ADMIN_EMAILS = 'admin@example.com';
+    process.env.DODO_PRODUCT_MONTHLY = 'pdt_monthly_test';
+
+    const signPayload = (id: string, bodyObj: unknown) => {
+      const rawBody = JSON.stringify(bodyObj);
+      const ts = String(Math.floor(Date.now() / 1000));
+      const sig = crypto
+        .createHmac('sha256', Buffer.from(rawSecret, 'base64'))
+        .update(`${id}.${ts}.${rawBody}`, 'utf8')
+        .digest('base64');
+      return { rawBody, headers: { 'Content-Type': 'application/json', 'webhook-id': id, 'webhook-timestamp': ts, 'webhook-signature': `v1,${sig}` } };
+    };
+
+    const app = createApiApp({
+      verifyUser: async (token) => {
+        if (token === 'alice-tok') return { uid: 'uid-alice', email: 'alice@example.com' };
+        if (token === 'bob-tok') return { uid: 'uid-bob', email: 'bob@example.com' };
+        if (token === 'admin-tok') return { uid: 'uid-admin', email: 'admin@example.com' };
+        return null;
+      },
+    });
+
+    try {
+      await withServer(app, async (baseUrl) => {
+        // 1. Unauthenticated access rejected
+        const unauth = await fetch(`${baseUrl}/api/billing/webhooks`);
+        assert.equal(unauth.status, 401);
+
+        const unauthStream = await fetch(`${baseUrl}/api/billing/webhooks/stream`);
+        assert.equal(unauthStream.status, 401);
+
+        // 2. Open live SSE stream as Alice before webhook lands
+        const sseAbort = new AbortController();
+        const streamRes = await fetch(`${baseUrl}/api/billing/webhooks/stream`, {
+          headers: { Authorization: 'Bearer alice-tok', Accept: 'text/event-stream' },
+          signal: sseAbort.signal,
+        });
+        assert.equal(streamRes.status, 200);
+        const reader = streamRes.body!.getReader();
+        const decoder = new TextDecoder();
+
+        const readUntil = async (needle: string, timeoutMs = 3000): Promise<string> => {
+          let buf = '';
+          const deadline = Date.now() + timeoutMs;
+          while (Date.now() < deadline) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buf += decoder.decode(value, { stream: true });
+            if (buf.includes(needle)) return buf;
+          }
+          return buf;
+        };
+
+        const initChunk = await readUntil('event: webhook_init');
+        assert.ok(initChunk.includes('event: webhook_init'));
+
+        // 3. Deliver valid webhook for Alice -> SSE pushes live event
+        const aliceEvent = signPayload('msg_alice_1', {
+          type: 'subscription.active',
+          data: {
+            subscription_id: 'sub_alice_123456',
+            customer_id: 'cus_alice_1',
+            product_id: 'pdt_monthly_test',
+            status: 'active',
+            customer: { email: 'alice@example.com' },
+            metadata: { firebase_uid: 'uid-alice' },
+            next_billing_date: new Date(Date.now() + 86_400_000 * 30).toISOString(),
+          },
+        });
+        const wh1 = await fetch(`${baseUrl}/api/billing/webhook`, {
+          method: 'POST',
+          headers: aliceEvent.headers,
+          body: aliceEvent.rawBody,
+        });
+        assert.equal(wh1.status, 200);
+
+        const liveChunk = await readUntil('sub_alice_123456');
+        assert.ok(liveChunk.includes('event: webhook_event'));
+        assert.ok(liveChunk.includes('al***@example.com'));
+        assert.ok(!liveChunk.includes('"alice@example.com"'));
+
+        sseAbort.abort();
+        await reader.cancel().catch(() => undefined);
+
+        // 4. Duplicate retry of same webhook-id flagged as duplicate
+        const whDup = await fetch(`${baseUrl}/api/billing/webhook`, {
+          method: 'POST',
+          headers: aliceEvent.headers,
+          body: aliceEvent.rawBody,
+        });
+        assert.equal(whDup.status, 200);
+        assert.equal((await whDup.json()).duplicate, true);
+
+        // 5. Invalid signature rejected and logged
+        const badSig = await fetch(`${baseUrl}/api/billing/webhook`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'webhook-id': 'msg_bad_sig',
+            'webhook-timestamp': String(Math.floor(Date.now() / 1000)),
+            'webhook-signature': 'v1,aW52YWxpZA==',
+          },
+          body: JSON.stringify({ type: 'subscription.active', data: {} }),
+        });
+        assert.equal(badSig.status, 400);
+
+        // 6. Bob sees zero events (cannot inspect Alice's events or raw failures)
+        const bobLogs = await sendJson(`${baseUrl}/api/billing/webhooks`, {
+          method: 'GET',
+          headers: { Authorization: 'Bearer bob-tok' },
+        });
+        assert.equal(bobLogs.status, 200);
+        assert.equal(bobLogs.json.scope, 'account');
+        assert.equal(bobLogs.json.events.length, 0);
+        assert.equal(bobLogs.json.stats.invalidSignatureCount, 1);
+
+        // 7. Alice sees her 2 events (processed + duplicate), masked email only
+        const aliceLogs = await sendJson(`${baseUrl}/api/billing/webhooks`, {
+          method: 'GET',
+          headers: { Authorization: 'Bearer alice-tok' },
+        });
+        assert.equal(aliceLogs.status, 200);
+        assert.equal(aliceLogs.json.scope, 'account');
+        assert.equal(aliceLogs.json.events.length, 2);
+        assert.equal(aliceLogs.json.events[0].outcome, 'duplicate');
+        assert.equal(aliceLogs.json.events[1].outcome, 'processed');
+        assert.equal(aliceLogs.json.events[1].customerEmailMasked, 'al***@example.com');
+
+        // 8. Admin sees all 3 events (including invalid_signature)
+        const adminLogs = await sendJson(`${baseUrl}/api/billing/webhooks`, {
+          method: 'GET',
+          headers: { Authorization: 'Bearer admin-tok' },
+        });
+        assert.equal(adminLogs.status, 200);
+        assert.equal(adminLogs.json.scope, 'all');
+        assert.equal(adminLogs.json.events.length, 3);
+        assert.equal(adminLogs.json.events[0].outcome, 'invalid_signature');
+      });
+    } finally {
+      if (prevWebhookKey === undefined) delete process.env.DODO_PAYMENTS_WEBHOOK_KEY;
+      else process.env.DODO_PAYMENTS_WEBHOOK_KEY = prevWebhookKey;
+      if (prevAdmins === undefined) delete process.env.BILLING_ADMIN_EMAILS;
+      else process.env.BILLING_ADMIN_EMAILS = prevAdmins;
+      if (prevMonthly === undefined) delete process.env.DODO_PRODUCT_MONTHLY;
+      else process.env.DODO_PRODUCT_MONTHLY = prevMonthly;
+    }
+  });
 });
+

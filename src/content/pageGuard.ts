@@ -60,15 +60,59 @@ import { evaluateClipboardWrite } from '../engine/clipboardGuard';
     };
   }
 
+  const inspectClipboard = (text: unknown, viaLegacyApi = false) => {
+    const check = evaluateClipboardWrite(text, lastUserGestureAt, Date.now());
+    if (check.flagged && check.detail) {
+      const detail = viaLegacyApi ? `${check.detail} (via legacy copy hook)` : check.detail;
+      emit('clipboard_hijack', detail, check.evidence);
+    }
+  };
+
   // 2. Monitor navigator.clipboard.writeText()
   if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
     const originalWriteText = navigator.clipboard.writeText.bind(navigator.clipboard);
     navigator.clipboard.writeText = function (text: string): Promise<void> {
-      const check = evaluateClipboardWrite(text, lastUserGestureAt, Date.now());
-      if (check.flagged && check.detail) {
-        emit('clipboard_hijack', check.detail, check.evidence);
-      }
+      inspectClipboard(text, false);
       return originalWriteText(text);
+    };
+  }
+
+  // 3. Monitor DataTransfer.prototype.setData() (catches copy event hijacks using clipboardData.setData)
+  if (typeof window.DataTransfer === 'function' && typeof window.DataTransfer.prototype?.setData === 'function') {
+    const originalSetData = window.DataTransfer.prototype.setData;
+    let inCopyEvent = false;
+
+    window.addEventListener(
+      'copy',
+      () => {
+        inCopyEvent = true;
+        queueMicrotask(() => {
+          inCopyEvent = false;
+        });
+      },
+      { capture: true }
+    );
+
+    window.DataTransfer.prototype.setData = function (format: string, data: string): void {
+      const fmt = String(format || '').toLowerCase();
+      if (inCopyEvent && (fmt === 'text/plain' || fmt === 'text')) {
+        inspectClipboard(data, true);
+      }
+      return originalSetData.call(this, format, data);
+    };
+  }
+
+  // 4. Monitor document.execCommand('copy') for silent ClickFix clipboard writes
+  if (typeof document.execCommand === 'function') {
+    const originalExecCommand = document.execCommand.bind(document);
+    document.execCommand = function (commandId: string, showUI?: boolean, value?: string): boolean {
+      if (String(commandId || '').toLowerCase() === 'copy') {
+        const selectionText = typeof window.getSelection === 'function' ? window.getSelection()?.toString() ?? '' : '';
+        if (selectionText) {
+          inspectClipboard(selectionText, true);
+        }
+      }
+      return originalExecCommand(commandId, showUI, value);
     };
   }
 })();

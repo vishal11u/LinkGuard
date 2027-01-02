@@ -50,6 +50,12 @@ export interface RdapInfo {
   status: 'ok' | 'unavailable' | 'skipped';
 }
 
+export interface BitbAlert {
+  claimedBrand?: string;
+  fakeUrl: string;
+  reason: string;
+}
+
 export interface PageScanReport {
   url: string;
   title: string;
@@ -73,6 +79,7 @@ export interface PageScanReport {
     opacity: number;
     neutralized: boolean;
   }>;
+  bitbAlerts?: BitbAlert[];
   scannedAt: number;
 }
 
@@ -84,6 +91,8 @@ export interface RuntimeEvent {
     | 'notification_prompt'
     | 'clipboard_hijack'
     | 'clickjack_neutralized'
+    | 'bitb_detected'
+    | 'oauth_risk'
     | 'high_risk_blocked'
     | 'virustotal_hit'
     | 'site_trusted'
@@ -151,6 +160,7 @@ export interface LinkGuardSettings {
   enabled: boolean;
   sensitivity: Sensitivity;
   notificationsEnabled: boolean;
+  soundAlertsEnabled?: boolean;
   rdapLookupEnabled: boolean;
   neutralizeClickjack: boolean;
   autoBlockHighRisk: boolean;
@@ -179,6 +189,7 @@ export const DEFAULT_SETTINGS: LinkGuardSettings = {
   enabled: true,
   sensitivity: 'balanced',
   notificationsEnabled: true,
+  soundAlertsEnabled: true,
   rdapLookupEnabled: true,
   neutralizeClickjack: true,
   autoBlockHighRisk: false,

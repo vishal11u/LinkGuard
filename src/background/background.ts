@@ -40,10 +40,15 @@ const TAB_EVENTS_PREFIX = 'lg_tab_ev_';
 const TAB_PAGE_PREFIX = 'lg_tab_pg_';
 const TAB_RDAP_PREFIX = 'lg_tab_rd_';
 const PENDING_COMMAND_KEY = 'lg_pending_command';
+const PENDING_LINK_SCAN_KEY = 'lg_pending_link_scan';
+const CONTEXT_MENU_SCAN_LINK_ID = 'lg-scan-link';
+const SOUND_COOLDOWN_MS = 4000;
 const tabStates = new Map<number, TabSecurityState>();
 const tabPageReports = new Map<number, PageScanReport>();
 const tabRdap = new Map<number, RdapInfo>();
 const tabEvents = new Map<number, RuntimeEvent[]>();
+const lastSoundAtByTab = new Map<number, number>();
+let offscreenCreatePromise: Promise<void> | null = null;
 
 function getSessionStore(): chrome.storage.StorageArea | null {
   if (typeof chrome === 'undefined' || !chrome.storage) return null;
@@ -192,6 +197,74 @@ async function notifyTabToast(
   }
 }
 
+async function ensureOffscreenAudioDocument(): Promise<boolean> {
+  if (typeof chrome === 'undefined' || !chrome.offscreen?.createDocument) return false;
+  try {
+    if (typeof chrome.offscreen.hasDocument === 'function') {
+      const exists = await chrome.offscreen.hasDocument();
+      if (exists) return true;
+    }
+    if (!offscreenCreatePromise) {
+      offscreenCreatePromise = chrome.offscreen
+        .createDocument({
+          url: 'offscreen.html',
+          reasons: ['AUDIO_PLAYBACK'],
+          justification: 'Play short synthesized threat alert chimes when LinkGuard catches high-risk threats.',
+        })
+        .catch(() => {})
+        .finally(() => {
+          offscreenCreatePromise = null;
+        });
+    }
+    await offscreenCreatePromise;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function playThreatSound(
+  settings: LinkGuardSettings,
+  severity: 'high' | 'caution',
+  tabId = -1
+): Promise<void> {
+  if (!settings.enabled || settings.soundAlertsEnabled === false) return;
+  const now = Date.now();
+  const prev = lastSoundAtByTab.get(tabId) ?? 0;
+  if (now - prev < SOUND_COOLDOWN_MS) return;
+  lastSoundAtByTab.set(tabId, now);
+
+  const ready = await ensureOffscreenAudioDocument();
+  if (!ready) return;
+  try {
+    await chrome.runtime.sendMessage({
+      type: 'LG_OFFSCREEN_PLAY_SOUND',
+      severity,
+    });
+  } catch {
+    // offscreen document may be closing or unavailable
+  }
+}
+
+function registerContextMenus(): void {
+  if (typeof chrome === 'undefined' || !chrome.contextMenus?.create) return;
+  try {
+    chrome.contextMenus.removeAll(() => {
+      try {
+        chrome.contextMenus.create({
+          id: CONTEXT_MENU_SCAN_LINK_ID,
+          title: 'Scan Link with LinkGuard',
+          contexts: ['link'],
+        });
+      } catch {
+        // ignore duplicate id race
+      }
+    });
+  } catch {
+    // ignore contextMenus errors on restricted browsers
+  }
+}
+
 function appendTabEvent(tabId: number, event: RuntimeEvent): RuntimeEvent[] {
   const current = tabEvents.get(tabId) ?? [];
   const next = [event, ...current].slice(0, 30);
@@ -257,6 +330,7 @@ async function recomputeTab(
     assessment.overrideStatus !== 'allowlisted' &&
     assessment.score >= 70
   ) {
+    void playThreatSound(settings, 'high', tabId);
     if (settings.autoBlockHighRisk || assessment.overrideStatus === 'blocklisted') {
       const warningUrl = chrome.runtime.getURL(
         `src/warning/warning.html?url=${encodeURIComponent(url)}&domain=${encodeURIComponent(
@@ -304,8 +378,51 @@ async function recomputeTab(
 
 // ── Extension Lifecycle ────────────────────────────────────────────────────
 chrome.runtime.onInstalled.addListener(async () => {
+  registerContextMenus();
   const settings = await getSettings();
   await syncBlockListRules(settings.blockList);
+});
+
+chrome.contextMenus?.onClicked?.addListener((info, tab) => {
+  if (info.menuItemId !== CONTEXT_MENU_SCAN_LINK_ID || !isWebUrl(info.linkUrl)) return;
+  const targetUrl = info.linkUrl;
+  const tabId = tab?.id;
+
+  // Call sidePanel.open synchronously inside the click gesture before awaiting storage/network.
+  if (tabId && typeof chrome.sidePanel?.open === 'function') {
+    chrome.sidePanel.open({ tabId }).catch(() => {
+      void openPopupOrFallbackTab();
+    });
+  } else {
+    void openPopupOrFallbackTab();
+  }
+
+  (async () => {
+    const settings = await getSettings();
+    const initial = evaluateRisk({ url: targetUrl, settings });
+    const cached = await getCachedAssessment(initial.rootDomain);
+    const baseAssessment = cached?.rdap
+      ? evaluateRisk({ url: targetUrl, settings, rdap: cached.rdap })
+      : initial;
+
+    const payload = { url: targetUrl, assessment: baseAssessment, scannedAt: Date.now() };
+    await chrome.storage.local.set({ [PENDING_LINK_SCAN_KEY]: payload }).catch(() => {});
+    chrome.runtime.sendMessage({ type: 'LG_PENDING_LINK_SCAN', payload }).catch(() => {});
+
+    if (baseAssessment.score >= 70) {
+      void playThreatSound(settings, 'high', tabId ?? -1);
+    } else if (baseAssessment.score >= 30) {
+      void playThreatSound(settings, 'caution', tabId ?? -1);
+    }
+
+    if (settings.rdapLookupEnabled && !cached?.rdap && baseAssessment.overrideStatus !== 'allowlisted') {
+      const rdap = await fetchRdapDomainAge(baseAssessment.rootDomain);
+      const refined = evaluateRisk({ url: targetUrl, settings, rdap });
+      const refinedPayload = { url: targetUrl, assessment: refined, scannedAt: Date.now() };
+      await chrome.storage.local.set({ [PENDING_LINK_SCAN_KEY]: refinedPayload }).catch(() => {});
+      chrome.runtime.sendMessage({ type: 'LG_PENDING_LINK_SCAN', payload: refinedPayload }).catch(() => {});
+    }
+  })();
 });
 
 async function runDeepScanForActiveTab(): Promise<{
@@ -456,6 +573,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   tabPageReports.delete(tabId);
   tabRdap.delete(tabId);
   tabEvents.delete(tabId);
+  lastSoundAtByTab.delete(tabId);
   void removeSessionKeys([
     `${TAB_STATE_PREFIX}${tabId}`,
     `${TAB_EVENTS_PREFIX}${tabId}`,
@@ -488,6 +606,11 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
     }
 
     await pushNotification(settings, eventType, `LinkGuard: ${title}`, detail);
+    void playThreatSound(
+      settings,
+      inspection.isDoubleExtension ? 'high' : 'caution',
+      targetTab?.id ?? -1
+    );
 
     if (targetTab?.id && isWebUrl(targetTab.url)) {
       appendTabEvent(targetTab.id, {
@@ -562,6 +685,29 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           });
           await notifyTabToast(tabId, title, detail, 'high');
           await pushNotification(settings, 'clickjack', `LinkGuard: ${title}`, detail);
+          void playThreatSound(settings, 'high', tabId);
+        }
+
+        const nextBitbCount = report.bitbAlerts?.length ?? 0;
+        const prevBitbCount = prev?.bitbAlerts?.length ?? 0;
+        if (nextBitbCount > 0 && prevBitbCount === 0) {
+          const settings = await getSettings();
+          const alert = report.bitbAlerts![0];
+          const title = alert.claimedBrand
+            ? `Fake ${alert.claimedBrand} popup caught (BitB)`
+            : 'Fake browser popup caught (BitB)';
+          appendTabEvent(tabId, {
+            id: `bitb-${Date.now()}`,
+            type: 'bitb_detected',
+            title,
+            detail: alert.reason,
+            severity: 'high',
+            timestamp: Date.now(),
+            evidence: alert.fakeUrl,
+          });
+          await notifyTabToast(tabId, title, alert.reason, 'high');
+          await pushNotification(settings, 'bitb', `LinkGuard: ${title}`, alert.reason);
+          void playThreatSound(settings, 'high', tabId);
         }
 
         const state = await recomputeTab(tabId, url, { triggerWarning: true });
@@ -601,8 +747,28 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
         await notifyTabToast(tabId, title, detail, severity);
         await pushNotification(settings, message.event.kind, `LinkGuard: ${title}`, detail);
+        if (isClipboard) {
+          void playThreatSound(settings, 'high', tabId);
+        }
         await recomputeTab(tabId, url, { triggerWarning: isClipboard });
         sendResponse({ ok: true });
+        return;
+      }
+
+      case 'LG_OPEN_SIDE_PANEL': {
+        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+        const tabId = message.tabId ?? sender.tab?.id ?? tabs[0]?.id;
+        if (tabId && typeof chrome.sidePanel?.open === 'function') {
+          try {
+            await chrome.sidePanel.open({ tabId });
+            sendResponse({ ok: true });
+            return;
+          } catch {
+            sendResponse({ ok: false });
+            return;
+          }
+        }
+        sendResponse({ ok: false });
         return;
       }
 

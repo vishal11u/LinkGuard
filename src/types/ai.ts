@@ -6,6 +6,7 @@ export interface AiSiteBrief {
   recommendedAction: string;
   confidence: number;
   safetyTips: string[];
+  source?: 'ai' | 'local_fallback';
 }
 
 export interface AiMessageScanResult {
@@ -23,6 +24,7 @@ export interface AiChatTurn {
   role: 'user' | 'assistant';
   text: string;
   error?: boolean;
+  source?: 'ai' | 'local_fallback';
 }
 
 export type PromoPlatform = 'tiktok' | 'youtube_shorts' | 'instagram_reels' | 'both';

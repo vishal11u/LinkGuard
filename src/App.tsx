@@ -14,6 +14,8 @@ import {
   Clipboard,
   Copy,
   Download,
+  FileJson,
+  FileText,
   Globe,
   Keyboard,
   Loader2,
@@ -56,6 +58,10 @@ import {
   getRiskHeatmapData,
   importDefaultHeatmapData,
 } from './engine/riskHistory';
+import {
+  exportAssessmentAsJson,
+  exportAssessmentAsPdf,
+} from './engine/reportExporter';
 import {
   getCustomMessageTemplates,
   getCustomScenarios,
@@ -188,6 +194,7 @@ export default function App() {
   const [toastLoading, setToastLoading] = useState(false);
   const [toastTone, setToastTone] = useState<'default' | 'auth_in' | 'auth_out' | 'error'>('default');
   const [managingBilling, setManagingBilling] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState<'json' | 'pdf' | null>(null);
   const [popupHighlight, setPopupHighlight] = useState(false);
   const [lastTrapId, setLastTrapId] = useState<string | null>(null);
   const popupContainerRef = useRef<HTMLDivElement | null>(null);
@@ -1526,6 +1533,77 @@ export default function App() {
                     {rdapLoading ? 'Scanning...' : 'Scan URL'}
                   </button>
                 </form>
+
+                {/* Scan Assessment & Risk Telemetry Export Bar */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    {hasUrlInput
+                      ? `Export report (${assessment.signals.length} signals · ${assessment.score}/100)`
+                      : 'Scan a URL to export assessment & risk telemetry'}
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={!hasUrlInput || exportingFormat !== null}
+                      onClick={async () => {
+                        if (!hasUrlInput || exportingFormat) return;
+                        setExportingFormat('json');
+                        try {
+                          const heatmapData = await getRiskHeatmapData();
+                          const filename = exportAssessmentAsJson({
+                            assessment,
+                            settings,
+                            runtimeEvents: events,
+                            heatmapData,
+                          });
+                          showShortcutToast(`Exported ${filename}`);
+                        } catch (err: any) {
+                          showShortcutToast(err?.message || 'Could not export JSON report.');
+                        } finally {
+                          setExportingFormat(null);
+                        }
+                      }}
+                      className="lg-pressable inline-flex items-center gap-1.5 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-sky-500 px-2.5 py-1 font-mono text-[10px] font-bold uppercase text-slate-800 dark:text-slate-200 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      {exportingFormat === 'json' ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <FileJson className="w-3 h-3 text-sky-600 dark:text-sky-400" />
+                      )}
+                      {exportingFormat === 'json' ? 'Exporting…' : 'Export JSON'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!hasUrlInput || exportingFormat !== null}
+                      onClick={async () => {
+                        if (!hasUrlInput || exportingFormat) return;
+                        setExportingFormat('pdf');
+                        try {
+                          const heatmapData = await getRiskHeatmapData();
+                          const filename = await exportAssessmentAsPdf({
+                            assessment,
+                            settings,
+                            runtimeEvents: events,
+                            heatmapData,
+                          });
+                          showShortcutToast(`Exported ${filename}`);
+                        } catch (err: any) {
+                          showShortcutToast(err?.message || 'Could not export PDF report.');
+                        } finally {
+                          setExportingFormat(null);
+                        }
+                      }}
+                      className="lg-pressable inline-flex items-center gap-1.5 border border-slate-950 dark:border-emerald-500 bg-slate-950 dark:bg-emerald-500 text-white dark:text-slate-950 hover:opacity-90 px-2.5 py-1 font-mono text-[10px] font-bold uppercase disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      {exportingFormat === 'pdf' ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <FileText className="w-3 h-3" />
+                      )}
+                      {exportingFormat === 'pdf' ? 'Building PDF…' : 'Export PDF'}
+                    </button>
+                  </div>
+                </div>
               </section>
 
               {/* Custom Saved Scenarios (starts empty, opt-in Import Defaults) */}
@@ -1821,6 +1899,7 @@ export default function App() {
                   freeLimit,
                   hasProAccess,
                   aiQuota,
+                  onRefreshAiQuota: () => void refreshBillingStatus(),
                   signingIn,
                   signingOut,
                   syncing: cloudLoading,

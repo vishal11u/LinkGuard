@@ -74,3 +74,66 @@ export interface AiQuotaUpdatedDetail {
   monthlyRemaining?: number;
   videoScriptsRemaining?: number;
 }
+
+export type WebhookEventSource = 'webhook' | 'verify_return';
+
+export type WebhookEventOutcome =
+  | 'processed'
+  | 'ignored'
+  | 'duplicate'
+  | 'invalid_signature'
+  | 'malformed_payload'
+  | 'unconfigured'
+  | 'error';
+
+export interface WebhookLogEntry {
+  id: string;
+  webhookId: string;
+  source: WebhookEventSource;
+  receivedAt: number;
+  eventType: string;
+  outcome: WebhookEventOutcome;
+  httpStatus: number;
+  duplicate: boolean;
+  signatureVerified: boolean;
+  subscriptionId: string | null;
+  customerId: string | null;
+  paymentId: string | null;
+  subscriptionStatus: SubscriptionStatusValue | null;
+  interval: BillingInterval | null;
+  currentPeriodEnd: number | null;
+  cancelAtPeriodEnd: boolean | null;
+  amountDisplay: string | null;
+  currency: string | null;
+  customerEmailMasked: string | null;
+  summary: string;
+  errorReason: string | null;
+}
+
+export interface WebhookLogConfigSummary {
+  configured: boolean;
+  webhookKeyConfigured: boolean;
+  apiKeyConfigured: boolean;
+  environment: 'test_mode' | 'live_mode';
+  endpointPath: string;
+}
+
+export interface WebhookLogStats {
+  total: number;
+  processed: number;
+  ignored: number;
+  duplicate: number;
+  failed: number;
+  invalidSignatureCount: number;
+  malformedCount: number;
+  lastWebhookAt: number | null;
+  lastSuccessAt: number | null;
+}
+
+export interface WebhookLogResponse {
+  scope: 'all' | 'account';
+  config: WebhookLogConfigSummary;
+  stats: WebhookLogStats;
+  events: WebhookLogEntry[];
+}
+

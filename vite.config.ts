@@ -48,6 +48,10 @@ export default defineConfig(({ mode }) => {
           if (fs.existsSync(manifestSrc) && fs.existsSync(distDir)) {
             fs.copyFileSync(manifestSrc, path.join(distDir, 'manifest.json'));
           }
+          const offscreenHtmlSrc = path.resolve(rootDir, 'src/offscreen/offscreen.html');
+          if (fs.existsSync(offscreenHtmlSrc) && fs.existsSync(distDir)) {
+            fs.copyFileSync(offscreenHtmlSrc, path.join(distDir, 'offscreen.html'));
+          }
 
           await Promise.all([
             esbuild({
@@ -86,6 +90,15 @@ export default defineConfig(({ mode }) => {
                 'import.meta': JSON.stringify({ env: extensionEnv }),
               },
             }),
+            esbuild({
+              entryPoints: [path.resolve(rootDir, 'src/offscreen/offscreen.ts')],
+              outfile: path.join(distDir, 'offscreen.js'),
+              bundle: true,
+              format: 'iife',
+              target: 'es2022',
+              platform: 'browser',
+              minify: true,
+            }),
           ]);
         },
       },
@@ -95,6 +108,7 @@ export default defineConfig(({ mode }) => {
         input: {
           main: path.resolve(rootDir, 'index.html'),
           popup: path.resolve(rootDir, 'src/popup/popup.html'),
+          sidepanel: path.resolve(rootDir, 'src/sidepanel/sidepanel.html'),
           warning: path.resolve(rootDir, 'src/warning/warning.html'),
         },
       },

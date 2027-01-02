@@ -37,6 +37,11 @@ export const SUSPICIOUS_CLIPBOARD_PATTERNS: ClipboardPatternRule[] = [
     alwaysAlert: true,
   },
   {
+    pattern: /\bosascript\s+-e\s+.*(do\s+shell\s+script|curl\s+|python)/i,
+    label: 'macOS osascript shell payload',
+    alwaysAlert: true,
+  },
+  {
     pattern: /\bcurl\s+[^|]+\|\s*(sh|bash|zsh)\b/i,
     label: 'Remote shell pipe payload',
     alwaysAlert: true,
@@ -44,6 +49,11 @@ export const SUSPICIOUS_CLIPBOARD_PATTERNS: ClipboardPatternRule[] = [
   {
     pattern: /\biex\s*\(\s*iwr|irm\s+https?:/i,
     label: 'Remote invoke-expression payload',
+    alwaysAlert: true,
+  },
+  {
+    pattern: /\bpowershell(\.exe)?\s+.*\b(start-process|downloadstring|frombase64string)\b/i,
+    label: 'PowerShell download/execute payload',
     alwaysAlert: true,
   },
   {

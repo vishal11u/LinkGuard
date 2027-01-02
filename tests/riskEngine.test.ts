@@ -143,3 +143,47 @@ describe('Wildcard Rules & Allow List Safety', () => {
     assert.ok(attackedAllow.signals.some((s) => s.id === 'runtime-clipboard'));
   });
 });
+
+describe('2027 Era Guards — OAuth/Device-Code & BitB', () => {
+  it('flags high-privilege OAuth consent requests with mismatched redirect host', () => {
+    const res = evaluateRisk({
+      url: 'https://login-check.example/oauth2/authorize?client_id=123&scope=mail.readwrite+offline_access&redirect_uri=https://collector.xyz/cb',
+    });
+    assert.ok(res.signals.some((s) => s.id === 'url-oauth-risk' && s.severity === 'high'));
+    assert.ok(res.score >= 48, `Expected >=48 for OAuth hijack risk, got ${res.score}`);
+  });
+
+  it('flags unofficial device-code authorization pages', () => {
+    const res = evaluateRisk({
+      url: 'https://verify-device.top/login/device?user_code=AB12-CD34',
+    });
+    assert.ok(res.signals.some((s) => s.id === 'url-oauth-risk' && s.severity === 'high'));
+  });
+
+  it('scores Browser-in-the-Browser (BitB) alerts strongly even on allowlisted domains', () => {
+    const res = evaluateRisk({
+      url: 'https://partner.example.com/sso',
+      settings: { allowList: ['*.example.com'] },
+      pageReport: {
+        url: 'https://partner.example.com/sso',
+        title: 'Partner SSO',
+        passwordFieldCount: 1,
+        otpFieldCount: 0,
+        cardFieldCount: 0,
+        crossDomainForms: [],
+        scarewareMatches: [],
+        clickjackOverlays: [],
+        bitbAlerts: [
+          {
+            claimedBrand: 'Google',
+            fakeUrl: 'https://accounts.google.com',
+            reason: 'Floating overlay displays "https://accounts.google.com" with credential inputs.',
+          },
+        ],
+        scannedAt: Date.now(),
+      },
+    });
+    assert.ok(res.signals.some((s) => s.id === 'trap-bitb' && s.severity === 'high'));
+    assert.ok(res.score >= 45, `Expected BitB alert to stay high even on allowlist, got ${res.score}`);
+  });
+});
