@@ -8,6 +8,7 @@ import {
   useNavigate,
 } from 'react-router-dom';
 import {
+  AlertCircle,
   Bell,
   Check,
   Clipboard,
@@ -17,6 +18,8 @@ import {
   Keyboard,
   Loader2,
   Lock,
+  LogIn,
+  LogOut,
   MousePointerClick,
   Plus,
   Search,
@@ -145,6 +148,8 @@ export default function App() {
     requireQuota,
     signingIn,
     signingOut,
+    authNotice,
+    dismissAuthNotice,
     signOutUser,
   } = useAuth();
 
@@ -180,11 +185,14 @@ export default function App() {
   const [deepScanTrigger, setDeepScanTrigger] = useState(0);
   const [shortcutToast, setShortcutToast] = useState<string | null>(null);
   const [toastLoading, setToastLoading] = useState(false);
+  const [toastTone, setToastTone] = useState<'default' | 'auth_in' | 'auth_out' | 'error'>('default');
   const [managingBilling, setManagingBilling] = useState(false);
   const [popupHighlight, setPopupHighlight] = useState(false);
   const [lastTrapId, setLastTrapId] = useState<string | null>(null);
   const popupContainerRef = useRef<HTMLDivElement | null>(null);
   const shortcutToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const toastSourceRef = useRef<'general' | 'auth'>('general');
+  const lastAuthNoticeIdRef = useRef<number>(0);
   const extTokenCacheRef = useRef<{ uid: string; token: string; expiresAt: number } | null>(null);
 
   const ensureExtensionToken = async (uid: string): Promise<string | null> => {
@@ -210,18 +218,75 @@ export default function App() {
 
   const showShortcutToast = (
     message: string,
-    options?: { loading?: boolean; persist?: boolean }
+    options?: {
+      loading?: boolean;
+      persist?: boolean;
+      tone?: 'default' | 'auth_in' | 'auth_out' | 'error';
+      durationMs?: number;
+      source?: 'general' | 'auth';
+    }
   ) => {
     setShortcutToast(message);
     setToastLoading(Boolean(options?.loading));
+    setToastTone(options?.tone ?? 'default');
+    toastSourceRef.current = options?.source ?? 'general';
     if (shortcutToastTimerRef.current) clearTimeout(shortcutToastTimerRef.current);
     if (!options?.persist) {
       shortcutToastTimerRef.current = setTimeout(() => {
         setShortcutToast(null);
         setToastLoading(false);
-      }, 2800);
+        setToastTone('default');
+        toastSourceRef.current = 'general';
+      }, options?.durationMs ?? 2800);
     }
   };
+
+  const dismissToast = () => {
+    if (shortcutToastTimerRef.current) {
+      clearTimeout(shortcutToastTimerRef.current);
+      shortcutToastTimerRef.current = null;
+    }
+    const wasAuth = toastSourceRef.current === 'auth';
+    setShortcutToast(null);
+    setToastLoading(false);
+    setToastTone('default');
+    toastSourceRef.current = 'general';
+    if (wasAuth) dismissAuthNotice();
+  };
+
+  // Mirror instant auth sign-in / sign-out transitions into the toast notification
+  useEffect(() => {
+    if (!authNotice) {
+      if (toastSourceRef.current === 'auth') {
+        if (shortcutToastTimerRef.current) {
+          clearTimeout(shortcutToastTimerRef.current);
+          shortcutToastTimerRef.current = null;
+        }
+        setShortcutToast(null);
+        setToastLoading(false);
+        setToastTone('default');
+        toastSourceRef.current = 'general';
+      }
+      return;
+    }
+    if (lastAuthNoticeIdRef.current === authNotice.id) return;
+    lastAuthNoticeIdRef.current = authNotice.id;
+
+    const tone =
+      authNotice.type === 'error'
+        ? 'error'
+        : authNotice.type === 'signing_out' || authNotice.type === 'signed_out'
+        ? 'auth_out'
+        : 'auth_in';
+
+    showShortcutToast(authNotice.message, {
+      loading: Boolean(authNotice.loading),
+      persist: Boolean(authNotice.loading),
+      tone,
+      durationMs: authNotice.type === 'error' ? 5600 : 4500,
+      source: 'auth',
+    });
+  }, [authNotice]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -378,12 +443,10 @@ export default function App() {
 
   const handleSignOutClick = async () => {
     if (signingOut) return;
-    showShortcutToast('Signing out...', { loading: true, persist: true });
     try {
       await signOutUser();
-      showShortcutToast('Signed out of LinkGuard');
     } catch {
-      showShortcutToast('Could not sign out — please try again.');
+      // AuthContext emits instant error toast and banner
     }
   };
 
@@ -1260,6 +1323,63 @@ export default function App() {
       />
 
       <main className="relative z-10 flex-1 max-w-[1200px] w-full mx-auto px-5 sm:px-6 py-7 space-y-6">
+        {/* Instant Auth Status Banner (shown across all routes on sign-in / sign-out) */}
+        {authNotice && (
+          <div
+            role="status"
+            aria-live="polite"
+            className={`lg-enter border px-4 py-3 flex items-center justify-between gap-3 transition-colors ${
+              authNotice.type === 'error'
+                ? 'border-rose-600 bg-rose-50 dark:bg-rose-950/50 text-rose-950 dark:text-rose-100 shadow-[4px_4px_0px_#E11D48]'
+                : authNotice.type === 'signed_in' || authNotice.type === 'signing_in'
+                ? 'border-emerald-600 bg-emerald-50 dark:bg-emerald-950/45 text-emerald-950 dark:text-emerald-100 shadow-[4px_4px_0px_#059669]'
+                : 'border-amber-600 dark:border-amber-500 bg-amber-50 dark:bg-amber-950/40 text-amber-950 dark:text-amber-100 shadow-[4px_4px_0px_#D97706]'
+            }`}
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <span
+                className={`w-7 h-7 border flex items-center justify-center shrink-0 ${
+                  authNotice.type === 'error'
+                    ? 'border-rose-600 bg-rose-500 text-white'
+                    : authNotice.type === 'signed_in' || authNotice.type === 'signing_in'
+                    ? 'border-emerald-600 bg-emerald-500 text-slate-950'
+                    : 'border-amber-600 bg-amber-400 text-slate-950'
+                }`}
+              >
+                {authNotice.loading ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : authNotice.type === 'error' ? (
+                  <AlertCircle className="w-4 h-4" />
+                ) : authNotice.type === 'signed_in' ? (
+                  <LogIn className="w-4 h-4" />
+                ) : (
+                  <LogOut className="w-4 h-4" />
+                )}
+              </span>
+              <div className="min-w-0 leading-snug">
+                <div className="font-mono text-xs font-extrabold uppercase tracking-wide">
+                  {authNotice.message}
+                </div>
+                {authNotice.detail && (
+                  <p className="text-xs opacity-85 truncate sm:whitespace-normal">
+                    {authNotice.detail}
+                  </p>
+                )}
+              </div>
+            </div>
+            {!authNotice.loading && (
+              <button
+                type="button"
+                onClick={dismissAuthNotice}
+                aria-label="Dismiss auth status banner"
+                className="p-1 opacity-70 hover:opacity-100 cursor-pointer shrink-0 transition-opacity"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Fresh 2027 Hero Banner (shown on interactive workbench routes) */}
         {showWorkbenchHero && (
           <section
@@ -1710,6 +1830,8 @@ export default function App() {
                   onSignInClick: () => openLoginModal(),
                   onSignOutClick: () => void handleSignOutClick(),
                   onUpgradeClick: () => openPaywall(),
+                  authNotice,
+                  onDismissAuthNotice: dismissAuthNotice,
                 }}
                 onPreviewSettingsChange={handleSettingsChange}
                 onPreviewTrust={handleTrust}
@@ -2179,14 +2301,38 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-5 right-5 z-50 inline-flex items-center gap-2 border border-slate-950 dark:border-sky-400 bg-slate-950 dark:bg-sky-500 px-3.5 py-2 font-mono text-[11px] font-bold uppercase text-white dark:text-slate-950 shadow-[4px_4px_0px_#6366F1] lg-enter"
+          className={`fixed bottom-5 right-5 z-50 inline-flex items-center gap-2 border px-3.5 py-2 font-mono text-[11px] font-bold uppercase lg-enter max-w-[calc(100vw-2.5rem)] ${
+            toastTone === 'error'
+              ? 'border-rose-700 bg-rose-600 text-white shadow-[4px_4px_0px_#0F172A] dark:shadow-[4px_4px_0px_#FDA4AF]'
+              : toastTone === 'auth_in'
+              ? 'border-emerald-700 bg-emerald-500 text-slate-950 shadow-[4px_4px_0px_#0F172A] dark:shadow-[4px_4px_0px_#6EE7B7]'
+              : toastTone === 'auth_out'
+              ? 'border-amber-600 bg-amber-400 text-slate-950 shadow-[4px_4px_0px_#0F172A] dark:shadow-[4px_4px_0px_#FCD34D]'
+              : 'border-slate-950 dark:border-sky-400 bg-slate-950 dark:bg-sky-500 text-white dark:text-slate-950 shadow-[4px_4px_0px_#6366F1]'
+          }`}
         >
           {toastLoading ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+          ) : toastTone === 'error' ? (
+            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+          ) : toastTone === 'auth_in' ? (
+            <LogIn className="w-3.5 h-3.5 shrink-0" />
+          ) : toastTone === 'auth_out' ? (
+            <LogOut className="w-3.5 h-3.5 shrink-0" />
           ) : (
             <Keyboard className="w-3.5 h-3.5 shrink-0" />
           )}
-          <span>{shortcutToast}</span>
+          <span className="truncate">{shortcutToast}</span>
+          {!toastLoading && (
+            <button
+              type="button"
+              onClick={dismissToast}
+              aria-label="Dismiss notification"
+              className="ml-0.5 p-0.5 opacity-75 hover:opacity-100 cursor-pointer shrink-0 transition-opacity"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          )}
         </div>
       )}
     </div>

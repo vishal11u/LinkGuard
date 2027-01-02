@@ -1,16 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
   Check,
   ChevronDown,
   ChevronRight,
   Crown,
   Loader2,
+  LogIn,
+  LogOut,
   Moon,
   RefreshCw,
   Send,
   ShieldCheck,
   Sparkles,
   Sun,
+  X,
 } from 'lucide-react';
 import {
   CheckStatus,
@@ -71,6 +75,22 @@ import { SettingsPanel } from './SettingsPanel';
 
 type PopupTab = 'scan' | 'ai' | 'alerts' | 'rules';
 
+export interface PopupAuthNotice {
+  id: number;
+  type: 'signing_in' | 'signed_in' | 'signing_out' | 'signed_out' | 'error';
+  message: string;
+  detail?: string;
+  loading?: boolean;
+}
+
+type NoticeTone = 'default' | 'success' | 'info' | 'warn' | 'error';
+
+interface PopupNotice {
+  message: string;
+  tone: NoticeTone;
+  loading?: boolean;
+}
+
 interface PopupAppProps {
   previewAssessment?: RiskAssessment;
   previewEvents?: RuntimeEvent[];
@@ -103,6 +123,8 @@ interface PopupAppProps {
     onSignInClick: () => void;
     onSignOutClick?: () => void;
     onUpgradeClick?: () => void;
+    authNotice?: PopupAuthNotice | null;
+    onDismissAuthNotice?: () => void;
   };
   onOpenFullRules?: () => void;
   onOpenImportDefaults?: () => void;
@@ -239,7 +261,15 @@ export function PopupApp({
   const [isInternalPage, setIsInternalPage] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [deepScanning, setDeepScanning] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<PopupNotice | null>(null);
+  const [extAuthBanner, setExtAuthBanner] = useState<PopupAuthNotice | null>(null);
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const extBannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const extBannerSeqRef = useRef(0);
+  const extAccountInitRef = useRef(false);
+  const prevExtSignedInRef = useRef(false);
+  const localExtSignOutRef = useRef(false);
+  const lastPropAuthNoticeIdRef = useRef<number>(0);
 
   // Live AI Copilot State
   const [aiBrief, setAiBrief] = useState<AiSiteBrief | null>(null);
@@ -267,6 +297,56 @@ export function PopupApp({
   const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() =>
     resolveIsDarkTheme('system')
   );
+
+  useEffect(() => {
+    return () => {
+      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+      if (extBannerTimerRef.current) clearTimeout(extBannerTimerRef.current);
+    };
+  }, []);
+
+  const dismissNotice = () => {
+    if (noticeTimerRef.current) {
+      clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = null;
+    }
+    setNotice(null);
+  };
+
+  const dismissExtAuthBanner = () => {
+    if (extBannerTimerRef.current) {
+      clearTimeout(extBannerTimerRef.current);
+      extBannerTimerRef.current = null;
+    }
+    setExtAuthBanner(null);
+  };
+
+  const showExtAuthBanner = (
+    type: PopupAuthNotice['type'],
+    message: string,
+    detail?: string,
+    loading = false
+  ) => {
+    if (extBannerTimerRef.current) {
+      clearTimeout(extBannerTimerRef.current);
+      extBannerTimerRef.current = null;
+    }
+    const next: PopupAuthNotice = {
+      id: ++extBannerSeqRef.current,
+      type,
+      message,
+      detail,
+      loading,
+    };
+    setExtAuthBanner(next);
+    if (!loading) {
+      const delay = type === 'error' ? 5800 : 4500;
+      extBannerTimerRef.current = setTimeout(() => {
+        setExtAuthBanner((curr) => (curr?.id === next.id ? null : curr));
+        extBannerTimerRef.current = null;
+      }, delay);
+    }
+  };
 
   // Sync runtime-configured server URL inside the standalone Chrome extension
   useEffect(() => {
@@ -344,6 +424,10 @@ export function PopupApp({
         getStoredExtensionAccount(),
         getStoredExtensionToken(),
       ]);
+      if (!extAccountInitRef.current) {
+        extAccountInitRef.current = true;
+        prevExtSignedInRef.current = Boolean(acct);
+      }
       setExtAccount(acct);
       setExtHasToken(Boolean(token));
       if (!token) {
@@ -379,7 +463,21 @@ export function PopupApp({
       const listener = (changes: Record<string, { newValue?: unknown }>, area: string) => {
         if (area === 'local' && changes[EXTENSION_ACCOUNT_STORAGE_KEY]) {
           const next = changes[EXTENSION_ACCOUNT_STORAGE_KEY].newValue;
-          setExtAccount(next && typeof next === 'object' ? (next as ExtensionAccountProfile) : null);
+          const profile = next && typeof next === 'object' ? (next as ExtensionAccountProfile) : null;
+          setExtAccount(profile);
+          if (extAccountInitRef.current) {
+            const wasSignedIn = prevExtSignedInRef.current;
+            const nowSignedIn = Boolean(profile);
+            prevExtSignedInRef.current = nowSignedIn;
+            if (!wasSignedIn && nowSignedIn && profile) {
+              const label = profile.displayName || profile.email || 'your account';
+              showExtAuthBanner('signed_in', `Signed in as ${label}`, 'Account & rules synced from web app.');
+              showNotice(`Signed in as ${label}`, { tone: 'success', durationMs: 4200 });
+            } else if (wasSignedIn && !nowSignedIn && !localExtSignOutRef.current) {
+              showExtAuthBanner('signed_out', 'Signed out of LinkGuard', 'Local protection stays active.');
+              showNotice('Signed out from LinkGuard', { tone: 'warn', durationMs: 4200 });
+            }
+          }
         }
         if (area === 'local' && changes[EXTENSION_TOKEN_STORAGE_KEY]) {
           void refreshExtensionProStatus(false);
@@ -413,12 +511,18 @@ export function PopupApp({
           photoURL: extAccount?.photoURL,
           totalScans: extAccount?.totalScans,
           rulesCount: extAccount?.rulesCount ?? settings.allowList.length + settings.blockList.length,
-          onSignInClick: () => openWebAppPage('/?from=extension'),
+          onSignInClick: () => {
+            showNotice('Opening web app to sign in...', { tone: 'info', durationMs: 3600 });
+            openWebAppPage('/?from=extension');
+          },
           onUpgradeClick: () => openWebAppPage('/?upgrade=pro'),
           signingOut: signingOutExt,
           onSignOutClick: () => {
             if (signingOutExt) return;
             setSigningOutExt(true);
+            localExtSignOutRef.current = true;
+            showExtAuthBanner('signing_out', 'Signing out...', 'Clearing extension session.', true);
+            showNotice('Signing out...', { tone: 'info', loading: true, persist: true });
             void (async () => {
               try {
                 if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
@@ -426,17 +530,50 @@ export function PopupApp({
                 } else {
                   await Promise.all([saveExtensionAccount(null), saveExtensionToken(null)]);
                 }
+                prevExtSignedInRef.current = false;
                 setExtAccount(null);
                 setExtHasToken(false);
                 setExtProVerified(false);
-                showNotice('Signed out from extension');
+                showExtAuthBanner('signed_out', 'Signed out of LinkGuard', 'Local protection stays active.');
+                showNotice('Signed out — local protection active', { tone: 'warn', durationMs: 4200 });
+              } catch {
+                showExtAuthBanner('error', 'Could not sign out', 'Please try again.');
+                showNotice('Sign-out failed', { tone: 'error', durationMs: 4500 });
               } finally {
                 setSigningOutExt(false);
+                localExtSignOutRef.current = false;
               }
             })();
           },
         }
       : undefined);
+
+  // Mirror workbench AuthNotice into the popup toast strip instantaneously
+  useEffect(() => {
+    const incoming = accountStatus?.authNotice;
+    if (!incoming) return;
+    if (lastPropAuthNoticeIdRef.current === incoming.id) return;
+    lastPropAuthNoticeIdRef.current = incoming.id;
+    const tone: NoticeTone =
+      incoming.type === 'error'
+        ? 'error'
+        : incoming.type === 'signing_out' || incoming.type === 'signed_out'
+        ? 'warn'
+        : incoming.type === 'signing_in'
+        ? 'info'
+        : 'success';
+    showNotice(incoming.message, {
+      tone,
+      loading: Boolean(incoming.loading),
+      persist: Boolean(incoming.loading),
+      durationMs: incoming.type === 'error' ? 5200 : 4200,
+    });
+  }, [accountStatus?.authNotice]);
+
+  const activeAuthBanner = accountStatus?.authNotice ?? extAuthBanner;
+  const handleDismissAuthBanner = accountStatus?.authNotice
+    ? accountStatus.onDismissAuthNotice
+    : dismissExtAuthBanner;
 
   // Update real-time heatmap whenever the inspected URL or risk score changes
   useEffect(() => {
@@ -561,9 +698,25 @@ export function PopupApp({
     };
   }, [isControlled]);
 
-  const showNotice = (msg: string) => {
-    setNotice(msg);
-    setTimeout(() => setNotice(null), 3200);
+  const showNotice = (
+    msg: string,
+    options?: { tone?: NoticeTone; loading?: boolean; persist?: boolean; durationMs?: number }
+  ) => {
+    setNotice({
+      message: msg,
+      tone: options?.tone ?? 'default',
+      loading: Boolean(options?.loading),
+    });
+    if (noticeTimerRef.current) {
+      clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = null;
+    }
+    if (!options?.persist) {
+      noticeTimerRef.current = setTimeout(() => {
+        setNotice(null);
+        noticeTimerRef.current = null;
+      }, options?.durationMs ?? 3200);
+    }
   };
 
   const handleUpdateSettings = async (partial: Partial<LinkGuardSettings>) => {
@@ -1177,6 +1330,63 @@ export function PopupApp({
         )}
       </header>
 
+      {/* Instant Auth Status Banner (shown on sign-in / sign-out transitions) */}
+      {activeAuthBanner && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`border-b border-slate-950 dark:border-slate-700 px-3.5 py-2 flex items-center justify-between gap-2 lg-enter ${
+            activeAuthBanner.type === 'error'
+              ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-950 dark:text-rose-100'
+              : activeAuthBanner.type === 'signed_in' || activeAuthBanner.type === 'signing_in'
+              ? 'bg-emerald-50 dark:bg-emerald-950/55 text-emerald-950 dark:text-emerald-100'
+              : 'bg-amber-50 dark:bg-amber-950/50 text-amber-950 dark:text-amber-100'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <span
+              className={`w-5 h-5 border flex items-center justify-center shrink-0 ${
+                activeAuthBanner.type === 'error'
+                  ? 'border-rose-600 bg-rose-500 text-white'
+                  : activeAuthBanner.type === 'signed_in' || activeAuthBanner.type === 'signing_in'
+                  ? 'border-emerald-600 bg-emerald-500 text-slate-950'
+                  : 'border-amber-600 bg-amber-400 text-slate-950'
+              }`}
+            >
+              {activeAuthBanner.loading ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : activeAuthBanner.type === 'error' ? (
+                <AlertCircle className="w-3 h-3" />
+              ) : activeAuthBanner.type === 'signed_in' ? (
+                <LogIn className="w-3 h-3" />
+              ) : (
+                <LogOut className="w-3 h-3" />
+              )}
+            </span>
+            <div className="min-w-0 leading-tight">
+              <div className="font-mono text-[10px] font-extrabold uppercase truncate">
+                {activeAuthBanner.message}
+              </div>
+              {activeAuthBanner.detail && (
+                <div className="text-[10px] opacity-80 truncate">
+                  {activeAuthBanner.detail}
+                </div>
+              )}
+            </div>
+          </div>
+          {!activeAuthBanner.loading && handleDismissAuthBanner && (
+            <button
+              type="button"
+              onClick={handleDismissAuthBanner}
+              aria-label="Dismiss auth status banner"
+              className="p-0.5 opacity-65 hover:opacity-100 cursor-pointer shrink-0 transition-opacity"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      )}
+
       {/* 2. Body Area */}
       <div
         key={loading ? 'loading' : activeTab}
@@ -1702,10 +1912,45 @@ export function PopupApp({
         )}
       </div>
 
-      {/* Transient feedback */}
+      {/* Transient toast notification */}
       {notice && (
-        <div className="border-t border-slate-950 dark:border-slate-700 bg-[#BEF264] px-3 py-1.5 font-mono text-[10px] font-bold text-slate-950 text-center uppercase">
-          {notice}
+        <div
+          role="status"
+          aria-live="polite"
+          className={`border-t border-slate-950 dark:border-slate-700 px-3 py-1.5 flex items-center justify-between gap-2 font-mono text-[10px] font-bold uppercase lg-enter ${
+            notice.tone === 'error'
+              ? 'bg-rose-600 text-white'
+              : notice.tone === 'success'
+              ? 'bg-emerald-500 text-slate-950'
+              : notice.tone === 'warn'
+              ? 'bg-amber-400 text-slate-950'
+              : notice.tone === 'info'
+              ? 'bg-sky-500 text-slate-950'
+              : 'bg-[#BEF264] text-slate-950'
+          }`}
+        >
+          <div className="flex items-center gap-1.5 min-w-0">
+            {notice.loading ? (
+              <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+            ) : notice.tone === 'error' ? (
+              <AlertCircle className="w-3 h-3 shrink-0" />
+            ) : notice.tone === 'success' ? (
+              <LogIn className="w-3 h-3 shrink-0" />
+            ) : notice.tone === 'warn' ? (
+              <LogOut className="w-3 h-3 shrink-0" />
+            ) : null}
+            <span className="truncate">{notice.message}</span>
+          </div>
+          {!notice.loading && (
+            <button
+              type="button"
+              onClick={dismissNotice}
+              aria-label="Dismiss toast"
+              className="p-0.5 opacity-70 hover:opacity-100 cursor-pointer shrink-0 transition-opacity"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          )}
         </div>
       )}
 

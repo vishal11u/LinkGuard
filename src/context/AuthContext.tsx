@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   User,
   onAuthStateChanged,
@@ -43,6 +43,17 @@ function writeGuestUsageCache(count: number): void {
   }
 }
 
+export type AuthNoticeType = 'signing_in' | 'signed_in' | 'signing_out' | 'signed_out' | 'error';
+
+export interface AuthNotice {
+  id: number;
+  type: AuthNoticeType;
+  message: string;
+  detail?: string;
+  loading?: boolean;
+  at: number;
+}
+
 interface AuthContextValue {
   user: User | null;
   authReady: boolean;
@@ -55,6 +66,8 @@ interface AuthContextValue {
   authError: string | null;
   signingIn: boolean;
   signingOut: boolean;
+  authNotice: AuthNotice | null;
+  dismissAuthNotice: () => void;
   billingStatus: BillingStatusResponse | null;
   billingLoading: boolean;
   hasProAccess: boolean;
@@ -82,10 +95,58 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [authError, setAuthError] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+  const [authNotice, setAuthNotice] = useState<AuthNotice | null>(null);
   const [billingStatus, setBillingStatus] = useState<BillingStatusResponse | null>(null);
   const [billingLoading, setBillingLoading] = useState(false);
   const [paywallOpen, setPaywallOpen] = useState(false);
   const [paywallReason, setPaywallReason] = useState<string | null>(null);
+
+  const authNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const authNoticeSeqRef = useRef(0);
+  const authInitDoneRef = useRef(false);
+  const prevUidRef = useRef<string | null>(null);
+
+  const dismissAuthNotice = useCallback(() => {
+    if (authNoticeTimerRef.current) {
+      clearTimeout(authNoticeTimerRef.current);
+      authNoticeTimerRef.current = null;
+    }
+    setAuthNotice(null);
+  }, []);
+
+  const emitAuthNotice = useCallback(
+    (type: AuthNoticeType, message: string, detail?: string, loading = false) => {
+      if (authNoticeTimerRef.current) {
+        clearTimeout(authNoticeTimerRef.current);
+        authNoticeTimerRef.current = null;
+      }
+      const next: AuthNotice = {
+        id: ++authNoticeSeqRef.current,
+        type,
+        message,
+        detail,
+        loading,
+        at: Date.now(),
+      };
+      setAuthNotice(next);
+      if (!loading) {
+        const delay = type === 'error' ? 6000 : 4800;
+        authNoticeTimerRef.current = setTimeout(() => {
+          setAuthNotice((curr) => (curr?.id === next.id ? null : curr));
+          authNoticeTimerRef.current = null;
+        }, delay);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    return () => {
+      if (authNoticeTimerRef.current) {
+        clearTimeout(authNoticeTimerRef.current);
+      }
+    };
+  }, []);
 
   const syncUsedCount = useCallback((used: number, preferHigher = false) => {
     const normalized = Math.min(Math.max(0, Math.floor(used)), FREE_USAGE_LIMIT);
@@ -180,6 +241,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
+      const nextUid = nextUser?.uid ?? null;
+      if (!authInitDoneRef.current) {
+        authInitDoneRef.current = true;
+        prevUidRef.current = nextUid;
+      } else if (prevUidRef.current !== nextUid) {
+        const hadUser = prevUidRef.current !== null;
+        prevUidRef.current = nextUid;
+        if (nextUser) {
+          const label = nextUser.displayName || nextUser.email || 'your account';
+          emitAuthNotice(
+            'signed_in',
+            `Signed in as ${label}`,
+            'Cloud sync, rules & scan history are connected.'
+          );
+        } else if (hadUser) {
+          emitAuthNotice(
+            'signed_out',
+            'Signed out of LinkGuard',
+            'Local protection stays active in guest mode.'
+          );
+        }
+      }
+
       setUser(nextUser);
       setAuthReady(true);
       if (nextUser) {
@@ -209,7 +293,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     });
     return unsubscribe;
-  }, [refreshBillingStatus, refreshQuota]);
+  }, [emitAuthNotice, refreshBillingStatus, refreshQuota]);
 
   useEffect(() => {
     const onQuotaEvent = (evt: Event) => {
@@ -323,37 +407,61 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const signInWithGoogle = useCallback(async (): Promise<User | null> => {
     setSigningIn(true);
     setAuthError(null);
+    emitAuthNotice('signing_in', 'Signing in with Google...', 'Finish sign-in in the popup window.', true);
     try {
       const cred = await signInWithPopup(auth, googleProvider);
+      prevUidRef.current = cred.user.uid;
       setUser(cred.user);
       setLoginModalOpen(false);
       setLoginReason(null);
+      const label = cred.user.displayName || cred.user.email || 'your account';
+      emitAuthNotice(
+        'signed_in',
+        `Signed in as ${label}`,
+        'Cloud sync, rules & scan history are connected.'
+      );
       return cred.user;
     } catch (err: any) {
       const code = String(err?.code ?? '');
+      let msg = err?.message || 'Unable to sign in with Google right now.';
+      let bannerTitle = 'Sign-in failed';
       if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        setAuthError('Sign-in was canceled. Try again whenever you are ready.');
+        msg = 'Sign-in was canceled. Try again whenever you are ready.';
+        bannerTitle = 'Sign-in canceled';
       } else if (code === 'auth/popup-blocked') {
-        setAuthError('Popup was blocked by your browser. Please allow popups and try again.');
-      } else {
-        setAuthError(err?.message || 'Unable to sign in with Google right now.');
+        msg = 'Popup was blocked by your browser. Please allow popups and try again.';
+        bannerTitle = 'Sign-in popup blocked';
       }
+      setAuthError(msg);
+      emitAuthNotice('error', bannerTitle, msg);
       return null;
     } finally {
       setSigningIn(false);
     }
-  }, []);
+  }, [emitAuthNotice]);
 
   const signOutUser = useCallback(async () => {
     setSigningOut(true);
+    const previousUid = prevUidRef.current;
+    prevUidRef.current = null;
+    emitAuthNotice('signing_out', 'Signing out...', 'Clearing your active session safely.', true);
     try {
       await signOut(auth);
       setUser(null);
+      emitAuthNotice(
+        'signed_out',
+        'Signed out of LinkGuard',
+        'Local protection stays active in guest mode.'
+      );
       void refreshQuota();
+    } catch (err) {
+      prevUidRef.current = previousUid;
+      emitAuthNotice('error', 'Could not sign out', 'Please try again in a moment.');
+      throw err;
     } finally {
       setSigningOut(false);
     }
-  }, [refreshQuota]);
+  }, [emitAuthNotice, refreshQuota]);
 
   return (
     <AuthContext.Provider
@@ -369,6 +477,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         authError,
         signingIn,
         signingOut,
+        authNotice,
+        dismissAuthNotice,
         billingStatus,
         billingLoading,
         hasProAccess,
