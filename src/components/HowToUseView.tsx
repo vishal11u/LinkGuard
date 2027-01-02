@@ -9,6 +9,7 @@ import {
   History,
   Keyboard,
   Layers,
+  Loader2,
   Lock,
   Puzzle,
   ShieldCheck,
@@ -23,6 +24,7 @@ interface HowToUseViewProps {
   onNavigate: (tab: 'popup' | 'scam' | 'rules' | 'history' | 'warning' | 'setup') => void;
   onOpenSignIn: () => void;
   isSignedIn: boolean;
+  signingIn?: boolean;
   remainingFreeUses: number;
   freeLimit: number;
 }
@@ -50,6 +52,7 @@ export function HowToUseView({
   onNavigate,
   onOpenSignIn,
   isSignedIn,
+  signingIn = false,
   remainingFreeUses,
   freeLimit,
 }: HowToUseViewProps) {
@@ -94,10 +97,12 @@ export function HowToUseView({
             {!isSignedIn && (
               <button
                 type="button"
+                disabled={signingIn}
                 onClick={onOpenSignIn}
-                className="lg-pressable inline-flex items-center gap-1.5 border border-indigo-600 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-600 hover:text-white px-4 py-2.5 font-mono text-xs font-bold uppercase cursor-pointer"
+                className="lg-pressable inline-flex items-center gap-1.5 border border-indigo-600 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-600 hover:text-white disabled:opacity-65 disabled:cursor-not-allowed px-4 py-2.5 font-mono text-xs font-bold uppercase cursor-pointer"
               >
-                Sign In
+                {signingIn && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                {signingIn ? 'Signing in...' : 'Sign In'}
               </button>
             )}
           </div>

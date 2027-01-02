@@ -54,6 +54,7 @@ interface AuthContextValue {
   loginReason: string | null;
   authError: string | null;
   signingIn: boolean;
+  signingOut: boolean;
   billingStatus: BillingStatusResponse | null;
   billingLoading: boolean;
   hasProAccess: boolean;
@@ -80,6 +81,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [loginReason, setLoginReason] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
   const [billingStatus, setBillingStatus] = useState<BillingStatusResponse | null>(null);
   const [billingLoading, setBillingLoading] = useState(false);
   const [paywallOpen, setPaywallOpen] = useState(false);
@@ -343,9 +345,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const signOutUser = useCallback(async () => {
-    await signOut(auth);
-    setUser(null);
-    void refreshQuota();
+    setSigningOut(true);
+    try {
+      await signOut(auth);
+      setUser(null);
+      void refreshQuota();
+    } finally {
+      setSigningOut(false);
+    }
   }, [refreshQuota]);
 
   return (
@@ -361,6 +368,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         loginReason,
         authError,
         signingIn,
+        signingOut,
         billingStatus,
         billingLoading,
         hasProAccess,

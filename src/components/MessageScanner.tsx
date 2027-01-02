@@ -38,6 +38,9 @@ export function MessageScanner({
   const [templateLabel, setTemplateLabel] = useState('');
   const [showSaveTemplate, setShowSaveTemplate] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [savingTemplate, setSavingTemplate] = useState(false);
+  const [deletingTemplateId, setDeletingTemplateId] = useState<string | null>(null);
+  const [importingDefaults, setImportingDefaults] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<AiMessageScanResult | null>(null);
 
@@ -46,26 +49,44 @@ export function MessageScanner({
   }, [templatesVersion]);
 
   const handleSaveTemplate = async () => {
+    if (savingTemplate) return;
     const cleanText = message.trim();
     const cleanLabel = templateLabel.trim() || `Template ${templates.length + 1}`;
     if (cleanText.length < 6) return;
-    const next = await saveCustomMessageTemplates([
-      { id: `tpl-${Date.now()}`, label: cleanLabel.slice(0, 40), text: cleanText },
-      ...templates,
-    ]);
-    setTemplates(next);
-    setTemplateLabel('');
-    setShowSaveTemplate(false);
+    setSavingTemplate(true);
+    try {
+      const next = await saveCustomMessageTemplates([
+        { id: `tpl-${Date.now()}`, label: cleanLabel.slice(0, 40), text: cleanText },
+        ...templates,
+      ]);
+      setTemplates(next);
+      setTemplateLabel('');
+      setShowSaveTemplate(false);
+    } finally {
+      setSavingTemplate(false);
+    }
   };
 
   const handleDeleteTemplate = async (id: string) => {
-    const next = await saveCustomMessageTemplates(templates.filter((t) => t.id !== id));
-    setTemplates(next);
+    if (deletingTemplateId) return;
+    setDeletingTemplateId(id);
+    try {
+      const next = await saveCustomMessageTemplates(templates.filter((t) => t.id !== id));
+      setTemplates(next);
+    } finally {
+      setDeletingTemplateId((prev) => (prev === id ? null : prev));
+    }
   };
 
   const handleImportDefaults = async () => {
-    const next = await importDefaultMessageTemplates();
-    setTemplates(next);
+    if (importingDefaults) return;
+    setImportingDefaults(true);
+    try {
+      const next = await importDefaultMessageTemplates();
+      setTemplates(next);
+    } finally {
+      setImportingDefaults(false);
+    }
   };
 
   const runScan = async (textOverride?: string) => {
@@ -212,11 +233,16 @@ export function MessageScanner({
                 )}
                 <button
                   type="button"
-                  onClick={handleImportDefaults}
-                  className="lg-pressable inline-flex items-center gap-1 border border-indigo-300 dark:border-indigo-500/40 bg-indigo-50 dark:bg-indigo-950/40 px-2 py-1 font-mono text-[9px] font-bold uppercase text-indigo-700 dark:text-sky-300 cursor-pointer"
+                  disabled={importingDefaults}
+                  onClick={() => void handleImportDefaults()}
+                  className="lg-pressable inline-flex items-center gap-1 border border-indigo-300 dark:border-indigo-500/40 bg-indigo-50 dark:bg-indigo-950/40 px-2 py-1 font-mono text-[9px] font-bold uppercase text-indigo-700 dark:text-sky-300 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
                 >
-                  <Sparkles className="w-3 h-3" />
-                  Import Defaults
+                  {importingDefaults ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3 h-3" />
+                  )}
+                  {importingDefaults ? 'Importing...' : 'Import Defaults'}
                 </button>
               </div>
             </div>
@@ -225,18 +251,21 @@ export function MessageScanner({
               <div className="flex gap-2">
                 <input
                   type="text"
+                  disabled={savingTemplate}
                   value={templateLabel}
                   onChange={(e) => setTemplateLabel(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && handleSaveTemplate()}
+                  onKeyDown={(e) => e.key === 'Enter' && void handleSaveTemplate()}
                   placeholder="Template name (e.g. Fake Courier SMS)"
-                  className="flex-1 min-w-0 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 font-mono text-xs focus:outline-none focus:border-emerald-500"
+                  className="flex-1 min-w-0 border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1 font-mono text-xs disabled:opacity-60 focus:outline-none focus:border-emerald-500"
                 />
                 <button
                   type="button"
-                  onClick={handleSaveTemplate}
-                  className="lg-pressable bg-emerald-500 text-slate-950 px-3 py-1 font-mono text-[10px] font-bold uppercase cursor-pointer"
+                  disabled={savingTemplate}
+                  onClick={() => void handleSaveTemplate()}
+                  className="lg-pressable inline-flex items-center gap-1 bg-emerald-500 text-slate-950 px-3 py-1 font-mono text-[10px] font-bold uppercase disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
                 >
-                  Save
+                  {savingTemplate && <Loader2 className="w-3 h-3 animate-spin" />}
+                  {savingTemplate ? 'Saving...' : 'Save'}
                 </button>
               </div>
             )}
@@ -271,11 +300,16 @@ export function MessageScanner({
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleDeleteTemplate(sample.id)}
+                        disabled={deletingTemplateId === sample.id}
+                        onClick={() => void handleDeleteTemplate(sample.id)}
                         aria-label={`Delete ${sample.label}`}
-                        className="pr-2 pl-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+                        className="pr-2 pl-1 text-slate-400 hover:text-rose-600 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                       >
-                        <X className="w-3 h-3" />
+                        {deletingTemplateId === sample.id ? (
+                          <Loader2 className="w-3 h-3 animate-spin text-rose-500" />
+                        ) : (
+                          <X className="w-3 h-3" />
+                        )}
                       </button>
                     </span>
                   );

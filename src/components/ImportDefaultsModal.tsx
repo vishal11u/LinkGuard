@@ -5,6 +5,7 @@ import {
   Download,
   FileWarning,
   Globe,
+  Loader2,
   MessageSquareWarning,
   Settings2,
   Shield,
@@ -121,7 +122,9 @@ export function ImportDefaultsModal({
       role="dialog"
       aria-modal="true"
       aria-labelledby="import-defaults-title"
-      onClick={onClose}
+      onClick={() => {
+        if (!importing) onClose();
+      }}
     >
       <div
         onClick={(e) => e.stopPropagation()}
@@ -139,9 +142,10 @@ export function ImportDefaultsModal({
           </div>
           <button
             type="button"
+            disabled={importing}
             onClick={onClose}
             aria-label="Close import modal"
-            className="p-1 text-slate-500 hover:text-slate-950 dark:hover:text-white cursor-pointer"
+            className="p-1 text-slate-500 hover:text-slate-950 dark:hover:text-white disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -160,8 +164,9 @@ export function ImportDefaultsModal({
                 <button
                   key={item.key}
                   type="button"
+                  disabled={importing}
                   onClick={() => toggle(item.key)}
-                  className={`w-full text-left border p-3 flex items-start gap-3 transition-all cursor-pointer ${
+                  className={`w-full text-left border p-3 flex items-start gap-3 transition-all disabled:opacity-65 disabled:cursor-not-allowed cursor-pointer ${
                     checked
                       ? 'border-indigo-600 dark:border-sky-400 bg-indigo-50/70 dark:bg-indigo-950/35'
                       : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 hover:border-slate-400'
@@ -210,7 +215,7 @@ export function ImportDefaultsModal({
                 heatmap: false,
               })
             }
-            className="lg-pressable font-mono text-[10px] font-bold uppercase text-indigo-600 dark:text-sky-400 hover:underline cursor-pointer"
+            className="lg-pressable font-mono text-[10px] font-bold uppercase text-indigo-600 dark:text-sky-400 hover:underline disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
           >
             Import Recommended All
           </button>
@@ -218,8 +223,9 @@ export function ImportDefaultsModal({
           <div className="flex items-center gap-2">
             <button
               type="button"
+              disabled={importing}
               onClick={onClose}
-              className="border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 font-mono text-[11px] font-bold uppercase text-slate-700 dark:text-slate-300 cursor-pointer"
+              className="border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 font-mono text-[11px] font-bold uppercase text-slate-700 dark:text-slate-300 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
             >
               Cancel
             </button>
@@ -227,9 +233,13 @@ export function ImportDefaultsModal({
               type="button"
               disabled={importing || selectedCount === 0}
               onClick={() => runImport()}
-              className="lg-pressable lg-btn-shine inline-flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-45 text-white px-4 py-1.5 font-mono text-[11px] font-bold uppercase cursor-pointer"
+              className="lg-pressable lg-btn-shine inline-flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-45 disabled:cursor-not-allowed text-white px-4 py-1.5 font-mono text-[11px] font-bold uppercase cursor-pointer"
             >
-              <Download className="w-3.5 h-3.5" />
+              {importing ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Download className="w-3.5 h-3.5" />
+              )}
               {importing ? 'Importing...' : `Import Selected (${selectedCount})`}
             </button>
           </div>

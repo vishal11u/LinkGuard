@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import {
   Download,
+  Loader2,
   Plus,
   RotateCcw,
   Settings2,
@@ -26,8 +27,8 @@ interface CustomSettingsPanelProps {
   settings: LinkGuardSettings;
   onUpdateSettings: (partial: Partial<LinkGuardSettings>) => void;
   onOpenImportDefaults: () => void;
-  onResetAllBlank: () => void;
-  onExportFullConfig: () => void;
+  onResetAllBlank: () => Promise<void> | void;
+  onExportFullConfig: () => Promise<void> | void;
   onImportFullConfigJson: (rawJson: string) => { ok: boolean; message: string };
 }
 
@@ -155,6 +156,8 @@ export function CustomSettingsPanel({
 }: CustomSettingsPanelProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [resetting, setResetting] = useState(false);
 
   const [brandName, setBrandName] = useState('');
   const [brandKeywords, setBrandKeywords] = useState('');
@@ -236,11 +239,20 @@ export function CustomSettingsPanel({
           </button>
           <button
             type="button"
-            onClick={onExportFullConfig}
-            className="lg-pressable inline-flex items-center gap-1.5 border border-slate-300 dark:border-slate-700 px-3 py-1.5 font-mono text-[11px] font-bold uppercase hover:border-sky-500 cursor-pointer"
+            disabled={exporting}
+            onClick={async () => {
+              if (exporting) return;
+              setExporting(true);
+              try {
+                await onExportFullConfig();
+              } finally {
+                setExporting(false);
+              }
+            }}
+            className="lg-pressable inline-flex items-center gap-1.5 border border-slate-300 dark:border-slate-700 px-3 py-1.5 font-mono text-[11px] font-bold uppercase hover:border-sky-500 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
           >
-            <Download className="w-3.5 h-3.5" />
-            Export All
+            {exporting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+            {exporting ? 'Exporting...' : 'Export All'}
           </button>
           <button
             type="button"
@@ -259,14 +271,21 @@ export function CustomSettingsPanel({
           />
           <button
             type="button"
-            onClick={() => {
-              onResetAllBlank();
-              flash('Cleared custom lists and reset to blank.');
+            disabled={resetting}
+            onClick={async () => {
+              if (resetting) return;
+              setResetting(true);
+              try {
+                await onResetAllBlank();
+                flash('Cleared custom lists and reset to blank.');
+              } finally {
+                setResetting(false);
+              }
             }}
-            className="lg-pressable inline-flex items-center gap-1.5 border border-rose-300 dark:border-rose-500/40 px-3 py-1.5 font-mono text-[11px] font-bold uppercase text-rose-700 dark:text-rose-300 hover:bg-rose-500 hover:text-white cursor-pointer"
+            className="lg-pressable inline-flex items-center gap-1.5 border border-rose-300 dark:border-rose-500/40 px-3 py-1.5 font-mono text-[11px] font-bold uppercase text-rose-700 dark:text-rose-300 hover:bg-rose-500 hover:text-white disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
           >
-            <RotateCcw className="w-3.5 h-3.5" />
-            Reset Blank
+            {resetting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RotateCcw className="w-3.5 h-3.5" />}
+            {resetting ? 'Resetting...' : 'Reset Blank'}
           </button>
         </div>
       </div>

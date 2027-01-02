@@ -46,8 +46,8 @@ interface DomainRulesManagerProps {
   ) => void;
   onUpdateSettings: (partial: Partial<LinkGuardSettings>) => void;
   onOpenImportDefaults: () => void;
-  onResetAllBlank: () => void;
-  onExportFullConfig: () => void;
+  onResetAllBlank: () => Promise<void> | void;
+  onExportFullConfig: () => Promise<void> | void;
   onImportFullConfigJson: (rawJson: string) => { ok: boolean; message: string };
 }
 

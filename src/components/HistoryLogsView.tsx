@@ -24,10 +24,10 @@ interface HistoryLogsViewProps {
   filters: ActiveFilters;
   loading: boolean;
   onFiltersChange: (next: Partial<ActiveFilters>) => void;
-  onDeleteScan: (scanId: string) => void;
-  onDeleteLog: (logId: string) => void;
-  onClearScans: () => void;
-  onClearLogs: () => void;
+  onDeleteScan: (scanId: string) => Promise<void> | void;
+  onDeleteLog: (logId: string) => Promise<void> | void;
+  onClearScans: () => Promise<void> | void;
+  onClearLogs: () => Promise<void> | void;
   onReinspectUrl: (url: string) => void;
 }
 
@@ -72,9 +72,56 @@ export function HistoryLogsView({
   onClearLogs,
   onReinspectUrl,
 }: HistoryLogsViewProps) {
-  const { user, openLoginModal, remainingFreeUses, freeLimit } = useAuth();
+  const { user, signingIn, openLoginModal, remainingFreeUses, freeLimit } = useAuth();
   const [subTab, setSubTab] = useState<'history' | 'logs'>('history');
   const [searchQuery, setSearchQuery] = useState('');
+  const [deletingScanId, setDeletingScanId] = useState<string | null>(null);
+  const [deletingLogId, setDeletingLogId] = useState<string | null>(null);
+  const [clearingScans, setClearingScans] = useState(false);
+  const [clearingLogs, setClearingLogs] = useState(false);
+
+  const handleDeleteScanClick = async (id: string) => {
+    if (deletingScanId) return;
+    setDeletingScanId(id);
+    try {
+      await onDeleteScan(id);
+    } finally {
+      setDeletingScanId((prev) => (prev === id ? null : prev));
+    }
+  };
+
+  const handleDeleteLogClick = async (id: string) => {
+    if (deletingLogId) return;
+    setDeletingLogId(id);
+    try {
+      await onDeleteLog(id);
+    } finally {
+      setDeletingLogId((prev) => (prev === id ? null : prev));
+    }
+  };
+
+  const handleClearClick = async () => {
+    if (subTab === 'history') {
+      if (clearingScans || scans.length === 0) return;
+      setClearingScans(true);
+      try {
+        await onClearScans();
+      } finally {
+        setClearingScans(false);
+      }
+      return;
+    }
+    if (clearingLogs || logs.length === 0) return;
+    setClearingLogs(true);
+    try {
+      await onClearLogs();
+    } finally {
+      setClearingLogs(false);
+    }
+  };
+
+  const isClearingActive = subTab === 'history' ? clearingScans : clearingLogs;
+  const activeCount = subTab === 'history' ? scans.length : logs.length;
 
   const filteredScans = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -182,10 +229,12 @@ export function HistoryLogsView({
           </div>
           <button
             type="button"
+            disabled={signingIn}
             onClick={() => openLoginModal('Sign in to unlock unlimited scans and access your saved history, logs, and filters.')}
-            className="lg-pressable lg-btn-shine inline-flex items-center gap-2 bg-slate-950 dark:bg-sky-500 hover:bg-indigo-600 dark:hover:bg-sky-400 text-white dark:text-slate-950 font-mono text-xs font-bold uppercase px-5 py-3 cursor-pointer"
+            className="lg-pressable lg-btn-shine inline-flex items-center gap-2 bg-slate-950 dark:bg-sky-500 hover:bg-indigo-600 dark:hover:bg-sky-400 disabled:opacity-65 disabled:cursor-not-allowed text-white dark:text-slate-950 font-mono text-xs font-bold uppercase px-5 py-3 cursor-pointer"
           >
-            Sign in with Google
+            {signingIn && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            {signingIn ? 'Signing in...' : 'Sign in with Google'}
           </button>
         </div>
         <PixelAccentStrip height={8} animated />
@@ -238,11 +287,18 @@ export function HistoryLogsView({
           </button>
           <button
             type="button"
-            onClick={subTab === 'history' ? onClearScans : onClearLogs}
-            className="lg-pressable inline-flex items-center gap-1.5 border border-rose-300 dark:border-rose-500/40 px-3 py-1.5 font-mono text-[11px] font-bold uppercase text-rose-700 dark:text-rose-300 hover:bg-rose-500 hover:text-white cursor-pointer"
+            disabled={isClearingActive || activeCount === 0}
+            onClick={() => void handleClearClick()}
+            className="lg-pressable inline-flex items-center gap-1.5 border border-rose-300 dark:border-rose-500/40 px-3 py-1.5 font-mono text-[11px] font-bold uppercase text-rose-700 dark:text-rose-300 hover:bg-rose-500 hover:text-white disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
           >
-            <Trash2 className="w-3.5 h-3.5" />
-            Clear {subTab === 'history' ? 'History' : 'Logs'}
+            {isClearingActive ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Trash2 className="w-3.5 h-3.5" />
+            )}
+            {isClearingActive
+              ? 'Clearing...'
+              : `Clear ${subTab === 'history' ? 'History' : 'Logs'}`}
           </button>
         </div>
       </div>
@@ -409,11 +465,16 @@ export function HistoryLogsView({
                     )}
                     <button
                       type="button"
-                      onClick={() => onDeleteScan(scan.id)}
+                      disabled={deletingScanId === scan.id || clearingScans}
+                      onClick={() => void handleDeleteScanClick(scan.id)}
                       aria-label="Delete scan record"
-                      className="lg-pressable p-1.5 text-slate-400 hover:text-rose-600 cursor-pointer"
+                      className="lg-pressable p-1.5 text-slate-400 hover:text-rose-600 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      {deletingScanId === scan.id ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-rose-500" />
+                      ) : (
+                        <Trash2 className="w-3.5 h-3.5" />
+                      )}
                     </button>
                   </div>
                 </div>
@@ -469,11 +530,16 @@ export function HistoryLogsView({
 
                 <button
                   type="button"
-                  onClick={() => onDeleteLog(log.id)}
+                  disabled={deletingLogId === log.id || clearingLogs}
+                  onClick={() => void handleDeleteLogClick(log.id)}
                   aria-label="Delete log entry"
-                  className="lg-pressable p-1.5 text-slate-400 hover:text-rose-600 cursor-pointer shrink-0"
+                  className="lg-pressable p-1.5 text-slate-400 hover:text-rose-600 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer shrink-0"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
+                  {deletingLogId === log.id ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-rose-500" />
+                  ) : (
+                    <Trash2 className="w-3.5 h-3.5" />
+                  )}
                 </button>
               </div>
             ))}

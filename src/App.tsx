@@ -15,6 +15,7 @@ import {
   Download,
   Globe,
   Keyboard,
+  Loader2,
   Lock,
   MousePointerClick,
   Plus,
@@ -142,6 +143,8 @@ export default function App() {
     refreshBillingStatus,
     openLoginModal,
     requireQuota,
+    signingIn,
+    signingOut,
     signOutUser,
   } = useAuth();
 
@@ -172,8 +175,12 @@ export default function App() {
   const [downloadTestName, setDownloadTestName] = useState('');
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
   const [rdapLoading, setRdapLoading] = useState(false);
+  const [savingScenario, setSavingScenario] = useState(false);
+  const [deletingScenarioId, setDeletingScenarioId] = useState<string | null>(null);
   const [deepScanTrigger, setDeepScanTrigger] = useState(0);
   const [shortcutToast, setShortcutToast] = useState<string | null>(null);
+  const [toastLoading, setToastLoading] = useState(false);
+  const [managingBilling, setManagingBilling] = useState(false);
   const [popupHighlight, setPopupHighlight] = useState(false);
   const [lastTrapId, setLastTrapId] = useState<string | null>(null);
   const popupContainerRef = useRef<HTMLDivElement | null>(null);
@@ -201,10 +208,19 @@ export default function App() {
     event.currentTarget.style.setProperty('--my', `${y.toFixed(1)}%`);
   };
 
-  const showShortcutToast = (message: string) => {
+  const showShortcutToast = (
+    message: string,
+    options?: { loading?: boolean; persist?: boolean }
+  ) => {
     setShortcutToast(message);
+    setToastLoading(Boolean(options?.loading));
     if (shortcutToastTimerRef.current) clearTimeout(shortcutToastTimerRef.current);
-    shortcutToastTimerRef.current = setTimeout(() => setShortcutToast(null), 2400);
+    if (!options?.persist) {
+      shortcutToastTimerRef.current = setTimeout(() => {
+        setShortcutToast(null);
+        setToastLoading(false);
+      }, 2800);
+    }
   };
 
   useEffect(() => {
@@ -318,6 +334,10 @@ export default function App() {
       if (!user) return;
       billingParamHandledRef.current = signature;
       void (async () => {
+        showShortcutToast('Confirming your LinkGuard Pro payment...', {
+          loading: true,
+          persist: true,
+        });
         try {
           if (subscriptionId) {
             await verifyCheckoutReturn(subscriptionId);
@@ -343,11 +363,27 @@ export default function App() {
   }, [authReady, user, location.pathname, location.search, navigate, openPaywall, refreshBillingStatus]);
 
   const handleManageBillingClick = async () => {
+    if (managingBilling) return;
+    setManagingBilling(true);
+    showShortcutToast('Opening Dodo billing portal...', { loading: true, persist: true });
     try {
       const url = await createPortalSession();
       window.location.assign(url);
     } catch {
+      setManagingBilling(false);
+      showShortcutToast('Could not open portal — check billing details below.');
       openPaywall();
+    }
+  };
+
+  const handleSignOutClick = async () => {
+    if (signingOut) return;
+    showShortcutToast('Signing out...', { loading: true, persist: true });
+    try {
+      await signOutUser();
+      showShortcutToast('Signed out of LinkGuard');
+    } catch {
+      showShortcutToast('Could not sign out — please try again.');
     }
   };
 
@@ -644,35 +680,47 @@ export default function App() {
   };
 
   const handleSaveCurrentScenario = async () => {
+    if (savingScenario) return;
     const rawUrl = (newScenarioUrl.trim() || urlInput.trim());
     if (!rawUrl) return;
-    const cleanUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
-    const previewRoot = evaluateRisk({ url: cleanUrl, settings }).rootDomain;
-    const label = newScenarioLabel.trim() || previewRoot || cleanUrl.slice(0, 32);
-    const created: TestScenario = {
-      id: `custom-${Date.now()}`,
-      label: label.slice(0, 48),
-      category: 'Custom Saved',
-      description: cleanUrl.slice(0, 120),
-      url: cleanUrl,
-      rdap: cleanUrl === urlInput.trim() ? rdap : undefined,
-      pageReport: cleanUrl === urlInput.trim() ? pageReport : undefined,
-      runtimeEvents: cleanUrl === urlInput.trim() && events.length > 0 ? events : undefined,
-    };
-    const next = await saveCustomScenarios([created, ...customScenarios]);
-    setCustomScenarios(next);
-    setSelectedScenarioId(created.id);
-    setUrlInput(cleanUrl);
-    setNewScenarioLabel('');
-    setNewScenarioUrl('');
-    setShowAddScenario(false);
-    showShortcutToast(`Saved scenario "${created.label}"`);
+    setSavingScenario(true);
+    try {
+      const cleanUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+      const previewRoot = evaluateRisk({ url: cleanUrl, settings }).rootDomain;
+      const label = newScenarioLabel.trim() || previewRoot || cleanUrl.slice(0, 32);
+      const created: TestScenario = {
+        id: `custom-${Date.now()}`,
+        label: label.slice(0, 48),
+        category: 'Custom Saved',
+        description: cleanUrl.slice(0, 120),
+        url: cleanUrl,
+        rdap: cleanUrl === urlInput.trim() ? rdap : undefined,
+        pageReport: cleanUrl === urlInput.trim() ? pageReport : undefined,
+        runtimeEvents: cleanUrl === urlInput.trim() && events.length > 0 ? events : undefined,
+      };
+      const next = await saveCustomScenarios([created, ...customScenarios]);
+      setCustomScenarios(next);
+      setSelectedScenarioId(created.id);
+      setUrlInput(cleanUrl);
+      setNewScenarioLabel('');
+      setNewScenarioUrl('');
+      setShowAddScenario(false);
+      showShortcutToast(`Saved scenario "${created.label}"`);
+    } finally {
+      setSavingScenario(false);
+    }
   };
 
   const handleDeleteScenario = async (id: string) => {
-    const next = await saveCustomScenarios(customScenarios.filter((s) => s.id !== id));
-    setCustomScenarios(next);
-    if (selectedScenarioId === id) setSelectedScenarioId('');
+    if (deletingScenarioId) return;
+    setDeletingScenarioId(id);
+    try {
+      const next = await saveCustomScenarios(customScenarios.filter((s) => s.id !== id));
+      setCustomScenarios(next);
+      if (selectedScenarioId === id) setSelectedScenarioId('');
+    } finally {
+      setDeletingScenarioId((prev) => (prev === id ? null : prev));
+    }
   };
 
   const handleImportDefaults = async (selection: ImportDefaultsSelection) => {
@@ -1200,11 +1248,15 @@ export default function App() {
         historyCount={cloudScanHistory.length}
         user={user}
         hasProAccess={hasProAccess}
+        managingBilling={managingBilling}
+        signingIn={signingIn}
+        signingOut={signingOut}
+        cloudLoading={cloudLoading}
         onOpenUpgrade={() => openPaywall()}
         onManageBilling={handleManageBillingClick}
         onToggleTheme={toggleTheme}
         onSignIn={() => openLoginModal()}
-        onSignOut={signOutUser}
+        onSignOut={() => void handleSignOutClick()}
       />
 
       <main className="relative z-10 flex-1 max-w-[1200px] w-full mx-auto px-5 sm:px-6 py-7 space-y-6">
@@ -1346,9 +1398,11 @@ export default function App() {
                   </div>
                   <button
                     type="submit"
-                    className="lg-btn-shine border-l border-slate-950 dark:border-slate-600 bg-sky-500 hover:bg-sky-400 active:scale-[0.98] px-4 py-2.5 font-mono text-xs font-bold uppercase text-slate-950 transition-all cursor-pointer whitespace-nowrap shrink-0"
+                    disabled={rdapLoading}
+                    className="lg-btn-shine inline-flex items-center gap-1.5 border-l border-slate-950 dark:border-slate-600 bg-sky-500 hover:bg-sky-400 active:scale-[0.98] disabled:opacity-70 disabled:cursor-not-allowed px-4 py-2.5 font-mono text-xs font-bold uppercase text-slate-950 transition-all cursor-pointer whitespace-nowrap shrink-0"
                   >
-                    Scan URL
+                    {rdapLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    {rdapLoading ? 'Scanning...' : 'Scan URL'}
                   </button>
                 </form>
               </section>
@@ -1407,11 +1461,12 @@ export default function App() {
                     />
                     <button
                       type="button"
-                      disabled={!(newScenarioUrl.trim() || urlInput.trim())}
-                      onClick={handleSaveCurrentScenario}
-                      className="lg-pressable bg-emerald-500 disabled:opacity-40 text-slate-950 px-3 py-1.5 font-mono text-[10px] font-bold uppercase cursor-pointer shrink-0"
+                      disabled={savingScenario || !(newScenarioUrl.trim() || urlInput.trim())}
+                      onClick={() => void handleSaveCurrentScenario()}
+                      className="lg-pressable inline-flex items-center gap-1 bg-emerald-500 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 px-3 py-1.5 font-mono text-[10px] font-bold uppercase cursor-pointer shrink-0"
                     >
-                      Save
+                      {savingScenario && <Loader2 className="w-3 h-3 animate-spin" />}
+                      {savingScenario ? 'Saving...' : 'Save'}
                     </button>
                   </div>
                 )}
@@ -1444,11 +1499,16 @@ export default function App() {
                         >
                           <button
                             type="button"
-                            onClick={() => handleDeleteScenario(sc.id)}
+                            disabled={deletingScenarioId === sc.id}
+                            onClick={() => void handleDeleteScenario(sc.id)}
                             aria-label={`Delete ${sc.label}`}
-                            className="absolute top-2.5 right-2.5 p-0.5 text-slate-400 hover:text-rose-600 cursor-pointer"
+                            className="absolute top-2.5 right-2.5 p-0.5 text-slate-400 hover:text-rose-600 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                           >
-                            <X className="w-3.5 h-3.5" />
+                            {deletingScenarioId === sc.id ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin text-rose-500" />
+                            ) : (
+                              <X className="w-3.5 h-3.5" />
+                            )}
                           </button>
                           <button
                             type="button"
@@ -1639,13 +1699,16 @@ export default function App() {
                   remainingFreeUses,
                   freeLimit,
                   hasProAccess,
+                  signingIn,
+                  signingOut,
+                  syncing: cloudLoading,
                   displayName: user?.displayName,
                   email: user?.email,
                   photoURL: user?.photoURL,
                   totalScans: cloudTotalScans,
                   rulesCount: settings.allowList.length + settings.blockList.length,
                   onSignInClick: () => openLoginModal(),
-                  onSignOutClick: signOutUser,
+                  onSignOutClick: () => void handleSignOutClick(),
                   onUpgradeClick: () => openPaywall(),
                 }}
                 onPreviewSettingsChange={handleSettingsChange}
@@ -1741,8 +1804,8 @@ export default function App() {
                 }}
                 onUpdateSettings={(partial) => void handleSettingsChange(partial)}
                 onOpenImportDefaults={() => setImportModalOpen(true)}
-                onResetAllBlank={() => void handleResetAllBlank()}
-                onExportFullConfig={() => void handleExportFullConfig()}
+                onResetAllBlank={handleResetAllBlank}
+                onExportFullConfig={handleExportFullConfig}
                 onImportFullConfigJson={handleImportFullConfigJson}
               />
             }
@@ -1894,6 +1957,7 @@ export default function App() {
                 onNavigate={(tab) => navigateToTab(tab)}
                 onOpenSignIn={() => openLoginModal()}
                 isSignedIn={Boolean(user)}
+                signingIn={signingIn}
                 remainingFreeUses={remainingFreeUses}
                 freeLimit={freeLimit}
               />
@@ -2048,15 +2112,27 @@ export default function App() {
                   <li>
                     <button
                       type="button"
+                      disabled={hasProAccess && managingBilling}
                       onClick={() => (hasProAccess ? void handleManageBillingClick() : openPaywall())}
-                      className="font-bold text-indigo-700 dark:text-sky-400 hover:underline cursor-pointer"
+                      className="inline-flex items-center gap-1.5 font-bold text-indigo-700 dark:text-sky-400 hover:underline disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
                     >
-                      {hasProAccess ? 'Manage Billing' : 'Upgrade to Pro AI'}
+                      {hasProAccess && managingBilling && <Loader2 className="w-3 h-3 animate-spin" />}
+                      {hasProAccess
+                        ? managingBilling
+                          ? 'Opening portal...'
+                          : 'Manage Billing'
+                        : 'Upgrade to Pro AI'}
                     </button>
                   </li>
                   <li>
-                    <button type="button" onClick={signOutUser} className="hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer">
-                      Sign Out
+                    <button
+                      type="button"
+                      disabled={signingOut}
+                      onClick={() => void handleSignOutClick()}
+                      className="inline-flex items-center gap-1.5 hover:text-rose-600 dark:hover:text-rose-400 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      {signingOut && <Loader2 className="w-3 h-3 animate-spin" />}
+                      {signingOut ? 'Signing out...' : 'Sign Out'}
                     </button>
                   </li>
                 </>
@@ -2066,8 +2142,14 @@ export default function App() {
                     {remainingFreeUses}/{freeLimit} free checks left
                   </li>
                   <li>
-                    <button type="button" onClick={() => openLoginModal()} className="font-bold text-indigo-700 dark:text-sky-400 hover:underline cursor-pointer">
-                      Sign In with Google
+                    <button
+                      type="button"
+                      disabled={signingIn}
+                      onClick={() => openLoginModal()}
+                      className="inline-flex items-center gap-1.5 font-bold text-indigo-700 dark:text-sky-400 hover:underline disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      {signingIn && <Loader2 className="w-3 h-3 animate-spin" />}
+                      {signingIn ? 'Signing in...' : 'Sign In with Google'}
                     </button>
                   </li>
                 </>
@@ -2099,7 +2181,11 @@ export default function App() {
           aria-live="polite"
           className="fixed bottom-5 right-5 z-50 inline-flex items-center gap-2 border border-slate-950 dark:border-sky-400 bg-slate-950 dark:bg-sky-500 px-3.5 py-2 font-mono text-[11px] font-bold uppercase text-white dark:text-slate-950 shadow-[4px_4px_0px_#6366F1] lg-enter"
         >
-          <Keyboard className="w-3.5 h-3.5 shrink-0" />
+          {toastLoading ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+          ) : (
+            <Keyboard className="w-3.5 h-3.5 shrink-0" />
+          )}
           <span>{shortcutToast}</span>
         </div>
       )}

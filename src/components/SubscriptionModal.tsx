@@ -5,6 +5,7 @@ import {
   Crown,
   ExternalLink,
   Loader2,
+  RefreshCw,
   ShieldCheck,
   Sparkles,
   X,
@@ -29,10 +30,13 @@ export function SubscriptionModal() {
   } = useAuth();
 
   const [interval, setInterval] = useState<BillingInterval>('monthly');
-  const [busy, setBusy] = useState(false);
+  const [busyAction, setBusyAction] = useState<'checkout' | 'portal' | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   if (!paywallOpen) return null;
+
+  const busy = busyAction !== null;
+  const anyLoading = billingLoading || busy || signingIn;
 
   const configured = billingStatus?.configured ?? false;
   const sub = billingStatus?.subscription;
@@ -61,25 +65,25 @@ export function SubscriptionModal() {
       await signInWithGoogle();
       return;
     }
-    setBusy(true);
+    setBusyAction('checkout');
     try {
       const checkoutUrl = await createCheckoutSession(effectiveInterval);
       window.location.assign(checkoutUrl);
     } catch (err: any) {
       setError(err?.message || 'Unable to open secure checkout.');
-      setBusy(false);
+      setBusyAction(null);
     }
   };
 
   const handleManageBilling = async () => {
     setError(null);
-    setBusy(true);
+    setBusyAction('portal');
     try {
       const portalUrl = await createPortalSession();
       window.location.assign(portalUrl);
     } catch (err: any) {
       setError(err?.message || 'Unable to open billing portal.');
-      setBusy(false);
+      setBusyAction(null);
     }
   };
 
@@ -106,13 +110,21 @@ export function SubscriptionModal() {
           </div>
           <button
             type="button"
+            disabled={busy || signingIn}
             onClick={closePaywall}
             aria-label="Close subscription dialog"
-            className="lg-pressable p-1 text-slate-500 hover:text-slate-950 dark:hover:text-white cursor-pointer"
+            className="lg-pressable p-1 text-slate-500 hover:text-slate-950 dark:hover:text-white disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
+
+        {/* Live indeterminate progress strip during billing API or redirect actions */}
+        {anyLoading && (
+          <div className="h-1 w-full bg-indigo-100 dark:bg-slate-800 overflow-hidden shrink-0" role="progressbar" aria-label="Processing billing request">
+            <div className="h-full w-full bg-gradient-to-r from-indigo-600 via-sky-400 to-indigo-600 animate-pulse" />
+          </div>
+        )}
 
         {/* Body */}
         <div className="p-5 sm:p-6 space-y-5 overflow-y-auto">
@@ -157,10 +169,10 @@ export function SubscriptionModal() {
                   type="button"
                   disabled={busy}
                   onClick={handleManageBilling}
-                  className="lg-pressable inline-flex items-center justify-center gap-1.5 border border-emerald-600 bg-white dark:bg-slate-900 px-3 py-2 font-mono text-[11px] font-bold uppercase text-emerald-800 dark:text-emerald-200 hover:bg-emerald-600 hover:text-white cursor-pointer whitespace-nowrap"
+                  className="lg-pressable inline-flex items-center justify-center gap-1.5 border border-emerald-600 bg-white dark:bg-slate-900 px-3 py-2 font-mono text-[11px] font-bold uppercase text-emerald-800 dark:text-emerald-200 hover:bg-emerald-600 hover:text-white disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
                 >
-                  {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CreditCard className="w-3.5 h-3.5" />}
-                  Manage Billing
+                  {busyAction === 'portal' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CreditCard className="w-3.5 h-3.5" />}
+                  {busyAction === 'portal' ? 'Opening portal...' : 'Manage Billing'}
                 </button>
               )}
             </div>
@@ -180,7 +192,7 @@ export function SubscriptionModal() {
                     <button
                       key={opt}
                       type="button"
-                      disabled={!avail}
+                      disabled={!avail || anyLoading}
                       onClick={() => setInterval(opt)}
                       className={`px-3.5 py-1.5 font-mono text-[11px] font-bold uppercase transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                         selected
@@ -251,6 +263,28 @@ export function SubscriptionModal() {
             </div>
           </div>
 
+          {/* Live status loader while fetching billing configuration / subscription */}
+          {billingLoading && !busy && (
+            <div className="border border-sky-300 dark:border-sky-500/40 bg-sky-50/80 dark:bg-sky-950/35 px-3.5 py-2.5 flex items-center gap-2.5 text-xs text-sky-900 dark:text-sky-200">
+              <Loader2 className="w-4 h-4 animate-spin shrink-0 text-sky-600 dark:text-sky-400" />
+              <span className="font-medium">
+                Checking Dodo Payments &amp; verifying your subscription status...
+              </span>
+            </div>
+          )}
+
+          {/* Live status banner during checkout or portal redirect */}
+          {busyAction && (
+            <div className="border border-indigo-300 dark:border-indigo-500/40 bg-indigo-50/90 dark:bg-indigo-950/40 px-3.5 py-2.5 flex items-center gap-2.5 text-xs text-indigo-900 dark:text-indigo-200">
+              <Loader2 className="w-4 h-4 animate-spin shrink-0 text-indigo-600 dark:text-sky-400" />
+              <span className="font-medium">
+                {busyAction === 'checkout'
+                  ? 'Creating secure Dodo Payments checkout session... Redirecting you shortly.'
+                  : 'Opening Dodo Payments customer portal... Redirecting you shortly.'}
+              </span>
+            </div>
+          )}
+
           {/* Distinguish unreachable billing API vs truly missing Dodo Payments keys */}
           {!billingLoading && billingStatus === null && (
             <div className="border border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-950/35 px-3.5 py-3 text-xs text-amber-950 dark:text-amber-200 space-y-2">
@@ -262,10 +296,12 @@ export function SubscriptionModal() {
               </p>
               <button
                 type="button"
+                disabled={billingLoading || busy}
                 onClick={() => void refreshBillingStatus()}
-                className="lg-pressable border border-amber-600/60 bg-white dark:bg-slate-900 px-2.5 py-1 font-mono text-[10px] font-bold uppercase text-amber-950 dark:text-amber-100 hover:bg-amber-100 dark:hover:bg-amber-900/50 cursor-pointer"
+                className="lg-pressable inline-flex items-center gap-1.5 border border-amber-600/60 bg-white dark:bg-slate-900 px-2.5 py-1 font-mono text-[10px] font-bold uppercase text-amber-950 dark:text-amber-100 hover:bg-amber-100 dark:hover:bg-amber-900/50 disabled:opacity-50 cursor-pointer"
               >
-                Retry Check
+                <RefreshCw className={`w-3 h-3 ${billingLoading ? 'animate-spin' : ''}`} />
+                {billingLoading ? 'Checking...' : 'Retry Check'}
               </button>
             </div>
           )}
@@ -285,10 +321,12 @@ export function SubscriptionModal() {
               </p>
               <button
                 type="button"
+                disabled={billingLoading || busy}
                 onClick={() => void refreshBillingStatus()}
-                className="lg-pressable border border-amber-600/60 bg-white dark:bg-slate-900 px-2.5 py-1 font-mono text-[10px] font-bold uppercase text-amber-950 dark:text-amber-100 hover:bg-amber-100 dark:hover:bg-amber-900/50 cursor-pointer"
+                className="lg-pressable inline-flex items-center gap-1.5 border border-amber-600/60 bg-white dark:bg-slate-900 px-2.5 py-1 font-mono text-[10px] font-bold uppercase text-amber-950 dark:text-amber-100 hover:bg-amber-100 dark:hover:bg-amber-900/50 disabled:opacity-50 cursor-pointer"
               >
-                Retry Check
+                <RefreshCw className={`w-3 h-3 ${billingLoading ? 'animate-spin' : ''}`} />
+                {billingLoading ? 'Checking...' : 'Retry Check'}
               </button>
             </div>
           )}
@@ -304,11 +342,11 @@ export function SubscriptionModal() {
             {!hasProAccess && (
               <button
                 type="button"
-                disabled={busy || signingIn || (Boolean(user) && !configured)}
+                disabled={busy || signingIn || (Boolean(user) && billingLoading) || (Boolean(user) && !configured)}
                 onClick={handleSubscribe}
                 className="lg-pressable lg-btn-shine flex-1 inline-flex items-center justify-center gap-2 bg-gradient-to-r from-indigo-600 to-sky-500 hover:from-indigo-500 hover:to-sky-400 disabled:opacity-50 disabled:cursor-not-allowed text-white font-mono text-xs font-bold uppercase tracking-wide py-3 px-4 cursor-pointer"
               >
-                {busy || signingIn ? (
+                {busyAction === 'checkout' || signingIn || (Boolean(user) && billingLoading && !configured) ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
                 ) : user ? (
                   <ExternalLink className="w-4 h-4" />
@@ -317,10 +355,12 @@ export function SubscriptionModal() {
                 )}
                 {signingIn
                   ? 'Signing in...'
-                  : busy
-                  ? 'Opening Dodo...'
+                  : busyAction === 'checkout'
+                  ? 'Opening Dodo Checkout...'
                   : !user
                   ? 'Sign in with Google to Subscribe'
+                  : billingLoading && !configured
+                  ? 'Checking Billing...'
                   : configured
                   ? `Subscribe (${effectiveInterval === 'yearly' ? 'Yearly' : 'Monthly'})`
                   : 'Connect Dodo to Enable Checkout'}
@@ -330,18 +370,20 @@ export function SubscriptionModal() {
             {user && !hasProAccess && configured && (
               <button
                 type="button"
-                disabled={billingLoading}
+                disabled={billingLoading || busy}
                 onClick={() => void refreshBillingStatus()}
-                className="lg-pressable border border-slate-300 dark:border-slate-700 px-4 py-3 font-mono text-[11px] font-bold uppercase text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                className="lg-pressable inline-flex items-center justify-center gap-1.5 border border-slate-300 dark:border-slate-700 px-4 py-3 font-mono text-[11px] font-bold uppercase text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
               >
+                <RefreshCw className={`w-3.5 h-3.5 ${billingLoading ? 'animate-spin' : ''}`} />
                 {billingLoading ? 'Checking...' : 'I Already Paid'}
               </button>
             )}
 
             <button
               type="button"
+              disabled={busy || signingIn}
               onClick={closePaywall}
-              className="lg-pressable border border-slate-300 dark:border-slate-700 px-4 py-3 font-mono text-[11px] font-bold uppercase text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+              className="lg-pressable border border-slate-300 dark:border-slate-700 px-4 py-3 font-mono text-[11px] font-bold uppercase text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
             >
               {hasProAccess ? 'Done' : 'Continue Free'}
             </button>

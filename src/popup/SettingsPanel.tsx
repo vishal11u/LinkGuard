@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Eye, EyeOff, Keyboard, Monitor, Moon, Plus, Sun, Trash2 } from 'lucide-react';
+import { Eye, EyeOff, Keyboard, Loader2, Monitor, Moon, Plus, Sun, Trash2 } from 'lucide-react';
 import { LinkGuardSettings, Sensitivity } from '../types/linkguard';
 import { validateDomainPattern } from '../engine/riskEngine';
 import { LINKGUARD_SHORTCUTS, formatShortcutKeys } from '../engine/shortcuts';
@@ -10,9 +10,10 @@ const MAX_RULES_PER_LIST = 50;
 interface SettingsPanelProps {
   settings: LinkGuardSettings;
   onUpdate: (partial: Partial<LinkGuardSettings>) => void;
-  onClearCache: () => void;
+  onClearCache: () => Promise<void> | void;
   onOpenFullRules?: () => void;
   onOpenImportDefaults?: () => void;
+  importingDefaults?: boolean;
 }
 
 export function SettingsPanel({
@@ -21,12 +22,14 @@ export function SettingsPanel({
   onClearCache,
   onOpenFullRules,
   onOpenImportDefaults,
+  importingDefaults = false,
 }: SettingsPanelProps) {
   const [newAllow, setNewAllow] = useState('');
   const [newBlock, setNewBlock] = useState('');
   const [allowError, setAllowError] = useState<string | null>(null);
   const [blockError, setBlockError] = useState<string | null>(null);
   const [showKey, setShowKey] = useState(false);
+  const [clearingCache, setClearingCache] = useState(false);
   const [cacheCleared, setCacheCleared] = useState(false);
 
   const addAllow = () => {
@@ -63,10 +66,16 @@ export function SettingsPanel({
     setBlockError(null);
   };
 
-  const handleClearCache = () => {
-    onClearCache();
-    setCacheCleared(true);
-    setTimeout(() => setCacheCleared(false), 1800);
+  const handleClearCache = async () => {
+    if (clearingCache) return;
+    setClearingCache(true);
+    try {
+      await onClearCache();
+      setCacheCleared(true);
+      setTimeout(() => setCacheCleared(false), 1800);
+    } finally {
+      setClearingCache(false);
+    }
   };
 
   return (
@@ -78,10 +87,12 @@ export function SettingsPanel({
           </span>
           <button
             type="button"
+            disabled={importingDefaults}
             onClick={onOpenImportDefaults}
-            className="border border-indigo-600 bg-indigo-600 hover:bg-indigo-500 text-white px-2 py-1 font-mono text-[9px] font-bold uppercase cursor-pointer whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1 border border-indigo-600 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-60 disabled:cursor-not-allowed text-white px-2 py-1 font-mono text-[9px] font-bold uppercase cursor-pointer whitespace-nowrap shrink-0"
           >
-            Import Defaults
+            {importingDefaults && <Loader2 className="w-2.5 h-2.5 animate-spin" />}
+            {importingDefaults ? 'Importing...' : 'Import Defaults'}
           </button>
         </div>
       )}
@@ -418,14 +429,16 @@ export function SettingsPanel({
         </div>
         <button
           type="button"
-          onClick={handleClearCache}
-          className={`border px-3 py-1.5 font-mono text-[10px] font-bold uppercase cursor-pointer transition-colors whitespace-nowrap ${
+          disabled={clearingCache}
+          onClick={() => void handleClearCache()}
+          className={`inline-flex items-center gap-1 border px-3 py-1.5 font-mono text-[10px] font-bold uppercase disabled:opacity-65 disabled:cursor-not-allowed cursor-pointer transition-colors whitespace-nowrap ${
             cacheCleared
               ? 'border-emerald-600 bg-emerald-500 text-slate-950'
               : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-950 hover:text-white dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-sky-500 dark:hover:text-slate-950'
           }`}
         >
-          {cacheCleared ? 'Cleared' : 'Clear'}
+          {clearingCache && <Loader2 className="w-3 h-3 animate-spin" />}
+          {clearingCache ? 'Clearing...' : cacheCleared ? 'Cleared' : 'Clear'}
         </button>
       </div>
     </div>

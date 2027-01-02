@@ -92,6 +92,9 @@ interface PopupAppProps {
     remainingFreeUses: number;
     freeLimit: number;
     hasProAccess?: boolean;
+    signingIn?: boolean;
+    signingOut?: boolean;
+    syncing?: boolean;
     displayName?: string | null;
     email?: string | null;
     photoURL?: string | null;
@@ -254,6 +257,13 @@ export function PopupApp({
   const [serverUrlDraft, setServerUrlDraft] = useState('');
   const [serverUrlError, setServerUrlError] = useState<string | null>(null);
   const [editingServerUrl, setEditingServerUrl] = useState(false);
+  const [signingOutExt, setSigningOutExt] = useState(false);
+  const [trustBusy, setTrustBusy] = useState(false);
+  const [blockBusy, setBlockBusy] = useState(false);
+  const [importingDefaults, setImportingDefaults] = useState(false);
+  const [savingServerUrl, setSavingServerUrl] = useState(false);
+  const [clearingServerUrl, setClearingServerUrl] = useState(false);
+  const [toggleEnabledBusy, setToggleEnabledBusy] = useState(false);
   const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() =>
     resolveIsDarkTheme('system')
   );
@@ -405,17 +415,25 @@ export function PopupApp({
           rulesCount: extAccount?.rulesCount ?? settings.allowList.length + settings.blockList.length,
           onSignInClick: () => openWebAppPage('/?from=extension'),
           onUpgradeClick: () => openWebAppPage('/?upgrade=pro'),
+          signingOut: signingOutExt,
           onSignOutClick: () => {
-            setExtAccount(null);
-            setExtHasToken(false);
-            setExtProVerified(false);
-            if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
-              chrome.runtime.sendMessage({ type: 'LG_SIGN_OUT_ACCOUNT' }).catch(() => {});
-            } else {
-              void saveExtensionAccount(null);
-              void saveExtensionToken(null);
-            }
-            showNotice('Signed out from extension');
+            if (signingOutExt) return;
+            setSigningOutExt(true);
+            void (async () => {
+              try {
+                if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+                  await chrome.runtime.sendMessage({ type: 'LG_SIGN_OUT_ACCOUNT' }).catch(() => {});
+                } else {
+                  await Promise.all([saveExtensionAccount(null), saveExtensionToken(null)]);
+                }
+                setExtAccount(null);
+                setExtHasToken(false);
+                setExtProVerified(false);
+                showNotice('Signed out from extension');
+              } finally {
+                setSigningOutExt(false);
+              }
+            })();
           },
         }
       : undefined);
@@ -578,24 +596,30 @@ export function PopupApp({
       onOpenImportDefaults();
       return;
     }
-    const existingNames = new Set((settings.customBrands ?? []).map((b) => b.name.toLowerCase()));
-    await handleUpdateSettings({
-      ...DEFAULT_RECOMMENDED_SETTINGS,
-      allowList: Array.from(new Set([...settings.allowList, ...DEFAULT_RULE_PACK.allowList])).slice(0, 50),
-      blockList: Array.from(new Set([...settings.blockList, ...DEFAULT_RULE_PACK.blockList])).slice(0, 50),
-      customRiskyTlds: Array.from(new Set([...(settings.customRiskyTlds ?? []), ...DEFAULT_CUSTOM_TLDS])),
-      customRiskyExtensions: Array.from(
-        new Set([...(settings.customRiskyExtensions ?? []), ...DEFAULT_CUSTOM_EXTENSIONS])
-      ),
-      customScarewarePhrases: Array.from(
-        new Set([...(settings.customScarewarePhrases ?? []), ...DEFAULT_CUSTOM_PHRASES])
-      ),
-      customBrands: [
-        ...(settings.customBrands ?? []),
-        ...DEFAULT_CUSTOM_BRANDS.filter((b) => !existingNames.has(b.name.toLowerCase())),
-      ],
-    });
-    showNotice('Starter defaults imported');
+    if (importingDefaults) return;
+    setImportingDefaults(true);
+    try {
+      const existingNames = new Set((settings.customBrands ?? []).map((b) => b.name.toLowerCase()));
+      await handleUpdateSettings({
+        ...DEFAULT_RECOMMENDED_SETTINGS,
+        allowList: Array.from(new Set([...settings.allowList, ...DEFAULT_RULE_PACK.allowList])).slice(0, 50),
+        blockList: Array.from(new Set([...settings.blockList, ...DEFAULT_RULE_PACK.blockList])).slice(0, 50),
+        customRiskyTlds: Array.from(new Set([...(settings.customRiskyTlds ?? []), ...DEFAULT_CUSTOM_TLDS])),
+        customRiskyExtensions: Array.from(
+          new Set([...(settings.customRiskyExtensions ?? []), ...DEFAULT_CUSTOM_EXTENSIONS])
+        ),
+        customScarewarePhrases: Array.from(
+          new Set([...(settings.customScarewarePhrases ?? []), ...DEFAULT_CUSTOM_PHRASES])
+        ),
+        customBrands: [
+          ...(settings.customBrands ?? []),
+          ...DEFAULT_CUSTOM_BRANDS.filter((b) => !existingNames.has(b.name.toLowerCase())),
+        ],
+      });
+      showNotice('Starter defaults imported');
+    } finally {
+      setImportingDefaults(false);
+    }
   };
 
   const currentRootDomain =
@@ -647,44 +671,54 @@ export function PopupApp({
   };
 
   const handleToggleWhitelist = async () => {
-    if (!assessment || previewEmpty || !currentRootDomain) return;
-    if (isExactWhitelisted) {
-      const allowList = settings.allowList.filter(
-        (entry) => normalizeDomainEntry(entry) !== currentRootDomain
-      );
-      await handleUpdateSettings({ allowList });
-      if (!isControlled && !(typeof chrome !== 'undefined' && chrome.runtime?.sendMessage)) {
-        const next = { ...settings, allowList };
-        setAssessment(evaluateRisk({ url: assessment.url, settings: next, rdap: assessment.rdap, pageReport: assessment.pageReport, runtimeEvents: events }));
+    if (!assessment || previewEmpty || !currentRootDomain || trustBusy) return;
+    setTrustBusy(true);
+    try {
+      if (isExactWhitelisted) {
+        const allowList = settings.allowList.filter(
+          (entry) => normalizeDomainEntry(entry) !== currentRootDomain
+        );
+        await handleUpdateSettings({ allowList });
+        if (!isControlled && !(typeof chrome !== 'undefined' && chrome.runtime?.sendMessage)) {
+          const next = { ...settings, allowList };
+          setAssessment(evaluateRisk({ url: assessment.url, settings: next, rdap: assessment.rdap, pageReport: assessment.pageReport, runtimeEvents: events }));
+        }
+        showNotice(`Removed ${currentRootDomain} from Allow List`);
+        return;
       }
-      showNotice(`Removed ${currentRootDomain} from Allow List`);
-      return;
+      if (isPatternWhitelisted) {
+        showNotice(`Matched by wildcard rule in Allow List`);
+        return;
+      }
+      await handleTrust();
+    } finally {
+      setTrustBusy(false);
     }
-    if (isPatternWhitelisted) {
-      showNotice(`Matched by wildcard rule in Allow List`);
-      return;
-    }
-    await handleTrust();
   };
 
   const handleBlock = async () => {
-    if (!assessment) return;
-    if (isControlled && onPreviewBlock) {
-      onPreviewBlock(assessment.rootDomain);
-      showNotice(`Blocked ${assessment.rootDomain}`);
-      return;
-    }
-    if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
-      const res: any = await chrome.runtime.sendMessage({
-        type: 'LG_BLOCK_DOMAIN',
-        domain: assessment.rootDomain,
-      });
-      if (res?.settings) setSettings(res.settings);
-      if (res?.state) {
-        setAssessment(res.state.assessment);
-        setEvents(res.state.events ?? []);
+    if (!assessment || blockBusy) return;
+    setBlockBusy(true);
+    try {
+      if (isControlled && onPreviewBlock) {
+        onPreviewBlock(assessment.rootDomain);
+        showNotice(`Blocked ${assessment.rootDomain}`);
+        return;
       }
-      showNotice(`Added ${assessment.rootDomain} to Block List`);
+      if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+        const res: any = await chrome.runtime.sendMessage({
+          type: 'LG_BLOCK_DOMAIN',
+          domain: assessment.rootDomain,
+        });
+        if (res?.settings) setSettings(res.settings);
+        if (res?.state) {
+          setAssessment(res.state.assessment);
+          setEvents(res.state.events ?? []);
+        }
+        showNotice(`Added ${assessment.rootDomain} to Block List`);
+      }
+    } finally {
+      setBlockBusy(false);
     }
   };
 
@@ -762,17 +796,23 @@ export function PopupApp({
   }, [isControlled]);
 
   const handleSaveServerUrl = async () => {
-    const res = await saveStoredApiBaseUrl(serverUrlDraft);
-    if (!res.ok) {
-      setServerUrlError(res.error ?? 'Invalid server URL.');
-      return;
+    if (savingServerUrl) return;
+    setSavingServerUrl(true);
+    try {
+      const res = await saveStoredApiBaseUrl(serverUrlDraft);
+      if (!res.ok) {
+        setServerUrlError(res.error ?? 'Invalid server URL.');
+        return;
+      }
+      setServerUrlError(null);
+      setServerUrlDraft(res.normalized);
+      setApiBase(getOptionalApiBase());
+      setEditingServerUrl(false);
+      setAiError(null);
+      showNotice(res.normalized ? 'AI server connected' : 'Server URL cleared');
+    } finally {
+      setSavingServerUrl(false);
     }
-    setServerUrlError(null);
-    setServerUrlDraft(res.normalized);
-    setApiBase(getOptionalApiBase());
-    setEditingServerUrl(false);
-    setAiError(null);
-    showNotice(res.normalized ? 'AI server connected' : 'Server URL cleared');
   };
 
   const handleRunAiBrief = async () => {
@@ -948,13 +988,23 @@ export function PopupApp({
                 type="button"
                 role="switch"
                 aria-checked={settings.enabled}
-                onClick={() => handleUpdateSettings({ enabled: !settings.enabled })}
-                className={`border px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase leading-none cursor-pointer transition-colors whitespace-nowrap ${
+                disabled={toggleEnabledBusy}
+                onClick={async () => {
+                  if (toggleEnabledBusy) return;
+                  setToggleEnabledBusy(true);
+                  try {
+                    await handleUpdateSettings({ enabled: !settings.enabled });
+                  } finally {
+                    setToggleEnabledBusy(false);
+                  }
+                }}
+                className={`inline-flex items-center gap-1 border px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase leading-none disabled:opacity-70 disabled:cursor-not-allowed cursor-pointer transition-colors whitespace-nowrap ${
                   settings.enabled
                     ? 'border-emerald-600 bg-[#BEF264] text-slate-950'
                     : 'border-rose-500 bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-200'
                 }`}
               >
+                {toggleEnabledBusy && <Loader2 className="w-2.5 h-2.5 animate-spin" />}
                 {settings.enabled ? 'Live ON' : 'Paused'}
               </button>
               <button
@@ -998,7 +1048,8 @@ export function PopupApp({
                 {!previewEmpty && !isInternalPage && currentRootDomain && (
                   <button
                     type="button"
-                    onClick={handleToggleWhitelist}
+                    disabled={trustBusy}
+                    onClick={() => void handleToggleWhitelist()}
                     title={
                       isExactWhitelisted
                         ? `Remove ${currentRootDomain} from Allow List`
@@ -1006,13 +1057,18 @@ export function PopupApp({
                         ? `${currentRootDomain} is matched by a wildcard Allow List rule`
                         : `Instantly whitelist ${currentRootDomain}`
                     }
-                    className={`lg-pressable inline-flex items-center gap-1 border px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase leading-none cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                    className={`lg-pressable inline-flex items-center gap-1 border px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase leading-none disabled:opacity-65 disabled:cursor-not-allowed cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
                       isWhitelisted
                         ? 'border-emerald-600 bg-emerald-500 text-slate-950 dark:border-emerald-400'
                         : 'border-emerald-300 dark:border-emerald-500/50 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-500 hover:text-slate-950 hover:border-emerald-600'
                     }`}
                   >
-                    {isWhitelisted ? (
+                    {trustBusy ? (
+                      <>
+                        <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                        Saving...
+                      </>
+                    ) : isWhitelisted ? (
                       <>
                         <Check className="w-2.5 h-2.5" />
                         {isPatternWhitelisted ? 'Allowed' : 'Whitelisted'}
@@ -1138,6 +1194,7 @@ export function PopupApp({
             onClearCache={handleClearCache}
             onOpenFullRules={onOpenFullRules}
             onOpenImportDefaults={handleImportDefaultsClick}
+            importingDefaults={importingDefaults}
           />
         ) : activeTab === 'ai' ? (
           <div className="p-3.5 space-y-3 lg-enter">
@@ -1162,8 +1219,9 @@ export function PopupApp({
                   type="button"
                   onClick={handleRunAiBrief}
                   disabled={!assessment || previewEmpty || aiBriefLoading || apiBase === null}
-                  className="bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-mono text-[10px] font-bold uppercase px-2.5 py-1 cursor-pointer transition-colors"
+                  className="inline-flex items-center gap-1 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-mono text-[10px] font-bold uppercase px-2.5 py-1 cursor-pointer transition-colors"
                 >
+                  {aiBriefLoading && <Loader2 className="w-2.5 h-2.5 animate-spin" />}
                   {aiBriefLoading ? 'Analyzing...' : aiBrief ? 'Refresh' : 'Explain Site'}
                 </button>
               </div>
@@ -1210,9 +1268,11 @@ export function PopupApp({
                         />
                         <button
                           type="submit"
-                          className="border-l border-amber-400 dark:border-amber-500/50 bg-slate-950 dark:bg-sky-500 text-white dark:text-slate-950 px-2.5 py-1 font-mono text-[9px] font-bold uppercase cursor-pointer"
+                          disabled={savingServerUrl}
+                          className="inline-flex items-center gap-1 border-l border-amber-400 dark:border-amber-500/50 bg-slate-950 dark:bg-sky-500 text-white dark:text-slate-950 px-2.5 py-1 font-mono text-[9px] font-bold uppercase disabled:opacity-65 disabled:cursor-not-allowed cursor-pointer"
                         >
-                          Save
+                          {savingServerUrl && <Loader2 className="w-2.5 h-2.5 animate-spin" />}
+                          {savingServerUrl ? 'Saving...' : 'Save'}
                         </button>
                       </div>
                       {serverUrlError && (
@@ -1233,16 +1293,23 @@ export function PopupApp({
                   <span className="truncate">Server: {apiBase}</span>
                   <button
                     type="button"
-                    onClick={() => {
-                      setServerUrlDraft('');
-                      void saveStoredApiBaseUrl('').then(() => {
+                    disabled={clearingServerUrl}
+                    onClick={async () => {
+                      if (clearingServerUrl) return;
+                      setClearingServerUrl(true);
+                      try {
+                        setServerUrlDraft('');
+                        await saveStoredApiBaseUrl('');
                         setApiBase(getOptionalApiBase());
                         showNotice('Server URL cleared');
-                      });
+                      } finally {
+                        setClearingServerUrl(false);
+                      }
                     }}
-                    className="hover:text-rose-600 dark:hover:text-rose-400 uppercase font-bold cursor-pointer shrink-0"
+                    className="inline-flex items-center gap-1 hover:text-rose-600 dark:hover:text-rose-400 uppercase font-bold disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer shrink-0"
                   >
-                    Clear
+                    {clearingServerUrl && <Loader2 className="w-2.5 h-2.5 animate-spin" />}
+                    {clearingServerUrl ? 'Clearing...' : 'Clear'}
                   </button>
                 </div>
               )}
@@ -1268,10 +1335,12 @@ export function PopupApp({
                     )}
                   </div>
                   <p className="text-slate-700 dark:text-slate-300">
-                    {aiLockedMessage ||
-                      (!effectiveAccountStatus?.isSignedIn || (isStandaloneExtension && !accountStatus && !extHasToken)
-                        ? 'Core scanning stays free. Sign in on the LinkGuard web app with a Pro subscription to sync AI access here.'
-                        : 'Core scanning stays free. Upgrade to LinkGuard Pro on the web app to unlock AI threat briefs and advisor chat here.')}
+                    {extProChecking
+                      ? 'Checking your LinkGuard Pro subscription with the server...'
+                      : aiLockedMessage ||
+                        (!effectiveAccountStatus?.isSignedIn || (isStandaloneExtension && !accountStatus && !extHasToken)
+                          ? 'Core scanning stays free. Sign in on the LinkGuard web app with a Pro subscription to sync AI access here.'
+                          : 'Core scanning stays free. Upgrade to LinkGuard Pro on the web app to unlock AI threat briefs and advisor chat here.')}
                   </p>
                   <button
                     type="button"
@@ -1546,10 +1615,12 @@ export function PopupApp({
               </button>
               <button
                 type="button"
-                onClick={handleImportDefaultsClick}
-                className="w-full bg-indigo-600 hover:bg-indigo-500 py-2 font-mono text-[10px] font-bold uppercase text-white cursor-pointer transition-colors"
+                disabled={importingDefaults}
+                onClick={() => void handleImportDefaultsClick()}
+                className="w-full inline-flex items-center justify-center gap-1.5 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-65 disabled:cursor-not-allowed py-2 font-mono text-[10px] font-bold uppercase text-white cursor-pointer transition-colors"
               >
-                Import Defaults
+                {importingDefaults && <Loader2 className="w-3 h-3 animate-spin" />}
+                {importingDefaults ? 'Importing...' : 'Import Defaults'}
               </button>
             </div>
           </div>
@@ -1661,7 +1732,12 @@ export function PopupApp({
                     <span className="text-[11px] font-bold text-slate-950 dark:text-white truncate">
                       {effectiveAccountStatus.displayName || 'Signed in'}
                     </span>
-                    {effectiveAccountStatus.hasProAccess ? (
+                    {effectiveAccountStatus.syncing ? (
+                      <span className="border border-sky-400 bg-sky-50 text-sky-800 dark:bg-sky-500/20 dark:text-sky-300 dark:border-sky-500/40 px-1 font-mono text-[8px] font-bold uppercase shrink-0 inline-flex items-center gap-0.5">
+                        <Loader2 className="w-2 h-2 animate-spin" />
+                        Syncing
+                      </span>
+                    ) : effectiveAccountStatus.hasProAccess ? (
                       <span className="border border-indigo-500 bg-indigo-600 text-white px-1 font-mono text-[8px] font-bold uppercase shrink-0 inline-flex items-center gap-0.5">
                         <Crown className="w-2 h-2" />
                         Pro
@@ -1705,10 +1781,14 @@ export function PopupApp({
                 {effectiveAccountStatus.onSignOutClick && (
                   <button
                     type="button"
+                    disabled={Boolean(effectiveAccountStatus.signingOut || signingOutExt)}
                     onClick={effectiveAccountStatus.onSignOutClick}
-                    className="font-mono text-[9px] font-bold uppercase text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer shrink-0"
+                    className="inline-flex items-center gap-1 font-mono text-[9px] font-bold uppercase text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer shrink-0"
                   >
-                    Out
+                    {(effectiveAccountStatus.signingOut || signingOutExt) && (
+                      <Loader2 className="w-2.5 h-2.5 animate-spin text-rose-500" />
+                    )}
+                    {effectiveAccountStatus.signingOut || signingOutExt ? 'Out...' : 'Out'}
                   </button>
                 )}
               </div>
@@ -1722,10 +1802,14 @@ export function PopupApp({
               </span>
               <button
                 type="button"
+                disabled={Boolean(effectiveAccountStatus.signingIn)}
                 onClick={effectiveAccountStatus.onSignInClick}
-                className="font-bold uppercase text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1 font-bold uppercase text-indigo-600 dark:text-indigo-400 hover:underline disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap shrink-0"
               >
-                Sign in
+                {effectiveAccountStatus.signingIn && (
+                  <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                )}
+                {effectiveAccountStatus.signingIn ? 'Signing in...' : 'Sign in'}
               </button>
             </div>
           )}
@@ -1761,8 +1845,8 @@ export function PopupApp({
 
         <button
           type="button"
-          onClick={handleToggleWhitelist}
-          disabled={!assessment || previewEmpty}
+          onClick={() => void handleToggleWhitelist()}
+          disabled={!assessment || previewEmpty || trustBusy}
           title={
             isExactWhitelisted
               ? `Remove ${currentRootDomain} from Allow List`
@@ -1772,27 +1856,32 @@ export function PopupApp({
               ? `Whitelist ${currentRootDomain}`
               : undefined
           }
-          className={`border-l border-slate-200 dark:border-slate-700 py-2.5 px-1.5 font-mono text-[10px] font-bold uppercase active:scale-[0.97] disabled:opacity-50 transition-all cursor-pointer whitespace-nowrap ${
+          className={`border-l border-slate-200 dark:border-slate-700 inline-flex items-center justify-center gap-1 py-2.5 px-1.5 font-mono text-[10px] font-bold uppercase active:scale-[0.97] disabled:opacity-50 disabled:cursor-not-allowed transition-all cursor-pointer whitespace-nowrap ${
             isWhitelisted
               ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
               : 'bg-white dark:bg-[#0B1120] text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500 hover:text-slate-950'
           }`}
         >
-          {isWhitelisted ? 'Trusted' : 'Trust'}
+          {trustBusy && <Loader2 className="w-3 h-3 animate-spin" />}
+          {trustBusy ? 'Saving...' : isWhitelisted ? 'Trusted' : 'Trust'}
         </button>
 
         <button
           type="button"
-          onClick={handleBlock}
-          disabled={!assessment || previewEmpty}
-          className="border-l border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B1120] py-2.5 px-1.5 font-mono text-[10px] font-bold uppercase text-rose-600 dark:text-rose-300 hover:bg-rose-500 hover:text-white active:scale-[0.97] disabled:opacity-50 transition-all cursor-pointer whitespace-nowrap"
+          onClick={() => void handleBlock()}
+          disabled={!assessment || previewEmpty || blockBusy}
+          className="border-l border-slate-200 dark:border-slate-700 inline-flex items-center justify-center gap-1 bg-white dark:bg-[#0B1120] py-2.5 px-1.5 font-mono text-[10px] font-bold uppercase text-rose-600 dark:text-rose-300 hover:bg-rose-500 hover:text-white active:scale-[0.97] disabled:opacity-50 disabled:cursor-not-allowed transition-all cursor-pointer whitespace-nowrap"
         >
-          Block
+          {blockBusy && <Loader2 className="w-3 h-3 animate-spin" />}
+          {blockBusy ? 'Blocking...' : 'Block'}
         </button>
       </footer>
 
       {/* 4. Fresh 2027 Pixel Checkerboard Strip */}
-      <PixelAccentStrip height={8} animated={deepScanning || aiBriefLoading} />
+      <PixelAccentStrip
+        height={8}
+        animated={deepScanning || aiBriefLoading || trustBusy || blockBusy || importingDefaults || signingOutExt}
+      />
     </div>
   );
 }
