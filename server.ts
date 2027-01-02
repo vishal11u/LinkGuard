@@ -6,8 +6,17 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+const SERVER_FILE = (() => {
+  try {
+    if (typeof import.meta !== 'undefined' && typeof import.meta.url === 'string' && import.meta.url) {
+      return fileURLToPath(import.meta.url);
+    }
+  } catch {
+    // ignore in CommonJS bundles where import.meta.url is unavailable
+  }
+  return '';
+})();
+const SERVER_DIR = SERVER_FILE ? path.dirname(SERVER_FILE) : process.cwd();
 
 const PORT = Number(process.env.PORT || 3000);
 const MODEL = 'gemini-helium';
@@ -21,7 +30,7 @@ const TOKEN_CACHE_TTL_MS = 5 * 60_000;
 const GUEST_COOKIE_NAME = 'lg_gid';
 const QUOTA_STORE_DIR = process.env.VERCEL
   ? path.join('/tmp', 'linkguard-runtime')
-  : path.resolve(__dirname, '.runtime');
+  : path.resolve(SERVER_DIR, '.runtime');
 const QUOTA_STORE_PATH = path.join(QUOTA_STORE_DIR, 'guest-quota.json');
 const SUBSCRIPTION_STORE_PATH = path.join(QUOTA_STORE_DIR, 'subscriptions.json');
 const GUEST_SECRET_PATH = path.join(QUOTA_STORE_DIR, 'guest-secret');
@@ -185,10 +194,15 @@ export function isOriginAllowedForCors(origin: string | undefined, req: Pick<Req
 function loadFirebaseWebApiKey(): string {
   if (process.env.FIREBASE_WEB_API_KEY?.trim()) return process.env.FIREBASE_WEB_API_KEY.trim();
   try {
-    const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
-    if (fs.existsSync(cfgPath)) {
-      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-      return typeof parsed?.apiKey === 'string' ? parsed.apiKey.trim() : '';
+    const candidates = [
+      path.resolve(SERVER_DIR, 'firebase-applet-config.json'),
+      path.resolve(process.cwd(), 'firebase-applet-config.json'),
+    ];
+    for (const cfgPath of candidates) {
+      if (fs.existsSync(cfgPath)) {
+        const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+        return typeof parsed?.apiKey === 'string' ? parsed.apiKey.trim() : '';
+      }
     }
   } catch {
     // ignore missing config
@@ -2023,7 +2037,7 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(__dirname, 'dist');
+    const distDir = path.resolve(SERVER_DIR, 'dist');
     if (fs.existsSync(distDir)) {
       app.use(express.static(distDir));
       app.use((req: Request, res: Response, next) => {
@@ -2039,8 +2053,10 @@ async function startServer() {
 }
 
 const isDirectRun =
+  !process.env.VERCEL &&
+  Boolean(SERVER_FILE) &&
   Boolean(process.argv[1]) &&
-  path.resolve(process.argv[1]) === path.resolve(__filename);
+  path.resolve(process.argv[1]) === path.resolve(SERVER_FILE);
 
 if (isDirectRun) {
   startServer().catch((err) => {
