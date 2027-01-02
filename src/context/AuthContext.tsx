@@ -14,6 +14,9 @@ import {
   buildDeviceHeaders,
 } from '../engine/deviceId';
 import {
+  AI_QUOTA_UPDATED_EVENT,
+  AiQuotaSnapshot,
+  AiQuotaUpdatedDetail,
   BillingStatusResponse,
   SUBSCRIPTION_REQUIRED_EVENT,
   SubscriptionRequiredDetail,
@@ -70,6 +73,7 @@ interface AuthContextValue {
   dismissAuthNotice: () => void;
   billingStatus: BillingStatusResponse | null;
   billingLoading: boolean;
+  aiQuota: AiQuotaSnapshot | null;
   hasProAccess: boolean;
   paywallOpen: boolean;
   paywallReason: string | null;
@@ -277,6 +281,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             ? {
                 ...prev,
                 signedIn: false,
+                aiQuota: null,
                 subscription: {
                   status: 'none',
                   active: false,
@@ -325,15 +330,53 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       );
       openPaywall(detail.message);
     };
+    const onAiQuotaEvent = (evt: Event) => {
+      const detail = (evt as CustomEvent<AiQuotaUpdatedDetail>).detail;
+      if (!detail) return;
+      setBillingStatus((prev) => {
+        if (!prev) return prev;
+        if (detail.aiQuota) {
+          return { ...prev, aiQuota: detail.aiQuota };
+        }
+        if (!prev.aiQuota) return prev;
+        const nextDailyRemaining =
+          typeof detail.dailyRemaining === 'number'
+            ? detail.dailyRemaining
+            : prev.aiQuota.dailyRemaining;
+        const nextMonthlyRemaining =
+          typeof detail.monthlyRemaining === 'number'
+            ? detail.monthlyRemaining
+            : prev.aiQuota.monthlyRemaining;
+        const nextVideoRemaining =
+          typeof detail.videoScriptsRemaining === 'number'
+            ? detail.videoScriptsRemaining
+            : prev.aiQuota.videoScriptsRemaining;
+        return {
+          ...prev,
+          aiQuota: {
+            ...prev.aiQuota,
+            dailyRemaining: nextDailyRemaining,
+            dailyUsed: Math.max(0, prev.aiQuota.dailyLimit - nextDailyRemaining),
+            monthlyRemaining: nextMonthlyRemaining,
+            monthlyUsed: Math.max(0, prev.aiQuota.monthlyLimit - nextMonthlyRemaining),
+            videoScriptsRemaining: nextVideoRemaining,
+            videoScriptsUsed: Math.max(0, prev.aiQuota.videoScriptsLimit - nextVideoRemaining),
+          },
+        };
+      });
+    };
     window.addEventListener(QUOTA_UPDATED_EVENT, onQuotaEvent);
     window.addEventListener(SUBSCRIPTION_REQUIRED_EVENT, onSubscriptionEvent);
+    window.addEventListener(AI_QUOTA_UPDATED_EVENT, onAiQuotaEvent);
     return () => {
       window.removeEventListener(QUOTA_UPDATED_EVENT, onQuotaEvent);
       window.removeEventListener(SUBSCRIPTION_REQUIRED_EVENT, onSubscriptionEvent);
+      window.removeEventListener(AI_QUOTA_UPDATED_EVENT, onAiQuotaEvent);
     };
   }, [openLoginModal, openPaywall, syncUsedCount]);
 
   const hasProAccess = Boolean(user && billingStatus?.subscription?.active);
+  const aiQuota = user ? billingStatus?.aiQuota ?? null : null;
   const remainingFreeUses = user
     ? Infinity
     : Math.max(0, FREE_USAGE_LIMIT - guestUsageCount);
@@ -481,6 +524,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         dismissAuthNotice,
         billingStatus,
         billingLoading,
+        aiQuota,
         hasProAccess,
         paywallOpen,
         paywallReason,

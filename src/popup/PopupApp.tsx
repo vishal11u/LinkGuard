@@ -59,6 +59,9 @@ import {
 import { fetchBillingStatus } from '../engine/billingClient';
 import { QuotaActionKind } from '../engine/deviceId';
 import {
+  AI_QUOTA_UPDATED_EVENT,
+  AiQuotaSnapshot,
+  AiQuotaUpdatedDetail,
   SUBSCRIPTION_REQUIRED_EVENT,
   SubscriptionRequiredDetail,
 } from '../types/billing';
@@ -112,6 +115,7 @@ interface PopupAppProps {
     remainingFreeUses: number;
     freeLimit: number;
     hasProAccess?: boolean;
+    aiQuota?: AiQuotaSnapshot | null;
     signingIn?: boolean;
     signingOut?: boolean;
     syncing?: boolean;
@@ -282,6 +286,7 @@ export function PopupApp({
   const [extAccount, setExtAccount] = useState<ExtensionAccountProfile | null>(null);
   const [extHasToken, setExtHasToken] = useState(false);
   const [extProVerified, setExtProVerified] = useState<boolean | null>(null);
+  const [extAiQuota, setExtAiQuota] = useState<AiQuotaSnapshot | null>(null);
   const [extProChecking, setExtProChecking] = useState(false);
   const [apiBase, setApiBase] = useState<string | null>(() => getOptionalApiBase());
   const [serverUrlDraft, setServerUrlDraft] = useState('');
@@ -362,11 +367,38 @@ export function PopupApp({
       );
       setAiError(null);
     };
+    const onAiQuotaUpdated = (evt: Event) => {
+      const detail = (evt as CustomEvent<AiQuotaUpdatedDetail>).detail;
+      if (!detail) return;
+      setExtAiQuota((prev) => {
+        if (detail.aiQuota) return detail.aiQuota;
+        if (!prev) return prev;
+        const nextDailyRemaining =
+          typeof detail.dailyRemaining === 'number' ? detail.dailyRemaining : prev.dailyRemaining;
+        const nextMonthlyRemaining =
+          typeof detail.monthlyRemaining === 'number' ? detail.monthlyRemaining : prev.monthlyRemaining;
+        const nextVideoRemaining =
+          typeof detail.videoScriptsRemaining === 'number'
+            ? detail.videoScriptsRemaining
+            : prev.videoScriptsRemaining;
+        return {
+          ...prev,
+          dailyRemaining: nextDailyRemaining,
+          dailyUsed: Math.max(0, prev.dailyLimit - nextDailyRemaining),
+          monthlyRemaining: nextMonthlyRemaining,
+          monthlyUsed: Math.max(0, prev.monthlyLimit - nextMonthlyRemaining),
+          videoScriptsRemaining: nextVideoRemaining,
+          videoScriptsUsed: Math.max(0, prev.videoScriptsLimit - nextVideoRemaining),
+        };
+      });
+    };
     window.addEventListener(API_BASE_CHANGED_EVENT, onApiBaseChange);
     window.addEventListener(SUBSCRIPTION_REQUIRED_EVENT, onSubRequired);
+    window.addEventListener(AI_QUOTA_UPDATED_EVENT, onAiQuotaUpdated);
     return () => {
       window.removeEventListener(API_BASE_CHANGED_EVENT, onApiBaseChange);
       window.removeEventListener(SUBSCRIPTION_REQUIRED_EVENT, onSubRequired);
+      window.removeEventListener(AI_QUOTA_UPDATED_EVENT, onAiQuotaUpdated);
     };
   }, []);
 
@@ -443,6 +475,11 @@ export function PopupApp({
       const status = await fetchBillingStatus();
       const active = Boolean(status?.subscription?.active);
       setExtProVerified(active);
+      if (status?.aiQuota) {
+        setExtAiQuota(status.aiQuota);
+      } else if (!active) {
+        setExtAiQuota(null);
+      }
       if (active) {
         setAiLockedMessage(null);
         setAiError(null);
@@ -975,7 +1012,7 @@ export function PopupApp({
       setAiError(null);
       return;
     }
-    if (onRequireQuota && !(await onRequireQuota('use unlimited AI Site Explanations', 'ai_brief'))) return;
+    if (onRequireQuota && !(await onRequireQuota('use AI Site Explanations', 'ai_brief'))) return;
     setActiveTab('ai');
     setAiBriefLoading(true);
     setAiError(null);
@@ -1435,6 +1472,35 @@ export function PopupApp({
                   {aiBriefLoading ? 'Analyzing...' : aiBrief ? 'Refresh' : 'Explain Site'}
                 </button>
               </div>
+
+              {effectiveHasPro && (accountStatus?.aiQuota ?? extAiQuota) && (() => {
+                const quota = accountStatus?.aiQuota ?? extAiQuota!;
+                const dailyPct = Math.min(
+                  100,
+                  Math.round((quota.dailyUsed / Math.max(1, quota.dailyLimit)) * 100)
+                );
+                const nearCap = dailyPct >= 80 || quota.monthlyRemaining <= 10;
+                return (
+                  <div className="border border-indigo-200/80 dark:border-indigo-500/30 bg-white/75 dark:bg-slate-900/60 px-2 py-1.5 space-y-1 font-mono text-[9px] tabular-nums">
+                    <div className="flex items-center justify-between gap-2 text-slate-700 dark:text-slate-300">
+                      <span>
+                        AI left: <strong className={nearCap ? 'text-amber-700 dark:text-amber-300' : 'text-emerald-700 dark:text-emerald-300'}>{quota.dailyRemaining}/{quota.dailyLimit}</strong> today
+                      </span>
+                      <span className="opacity-75">
+                        {quota.monthlyRemaining}/{quota.monthlyLimit} mo
+                      </span>
+                    </div>
+                    <div className="h-1 w-full bg-indigo-100 dark:bg-slate-800 overflow-hidden">
+                      <div
+                        className={`h-full transition-[width] duration-300 ${
+                          nearCap ? 'bg-amber-500' : 'bg-indigo-600 dark:bg-sky-400'
+                        }`}
+                        style={{ width: `${dailyPct}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })()}
 
               {apiBase === null && (
                 <div className="border border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-950/35 px-2.5 py-2.5 space-y-2 text-[11px] text-amber-900 dark:text-amber-200 leading-snug">

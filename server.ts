@@ -25,7 +25,19 @@ const RATE_WINDOW_MS = 60_000;
 const GUEST_RATE_LIMIT = 20;
 const QUOTA_CONSUME_RATE_LIMIT = 25;
 const KEY_VALIDATE_RATE_LIMIT = 6;
-const AUTH_RATE_LIMIT = 40;
+function parsePositiveIntEnv(name: string, fallback: number, maxAllowed = 1_000_000): number {
+  const raw = process.env[name]?.trim();
+  if (!raw) return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed < 1) return fallback;
+  return Math.min(parsed, maxAllowed);
+}
+
+const AUTH_RATE_LIMIT = parsePositiveIntEnv('AI_RATE_LIMIT_PER_MIN', 10, 120);
+const AI_DAILY_LIMIT = parsePositiveIntEnv('AI_DAILY_LIMIT', 25, 10_000);
+const AI_MONTHLY_LIMIT = parsePositiveIntEnv('AI_MONTHLY_LIMIT', 250, 100_000);
+const AI_VIDEO_SCRIPT_MONTHLY_LIMIT = parsePositiveIntEnv('AI_VIDEO_SCRIPT_MONTHLY_LIMIT', 25, 10_000);
+const AI_GLOBAL_DAILY_LIMIT = parsePositiveIntEnv('AI_GLOBAL_DAILY_LIMIT', 1000, 1_000_000);
 const TOKEN_CACHE_TTL_MS = 5 * 60_000;
 const GUEST_COOKIE_NAME = 'lg_gid';
 const QUOTA_STORE_DIR = process.env.VERCEL
@@ -33,6 +45,7 @@ const QUOTA_STORE_DIR = process.env.VERCEL
   : path.resolve(SERVER_DIR, '.runtime');
 const QUOTA_STORE_PATH = path.join(QUOTA_STORE_DIR, 'guest-quota.json');
 const SUBSCRIPTION_STORE_PATH = path.join(QUOTA_STORE_DIR, 'subscriptions.json');
+const AI_USAGE_STORE_PATH = path.join(QUOTA_STORE_DIR, 'ai-usage.json');
 const GUEST_SECRET_PATH = path.join(QUOTA_STORE_DIR, 'guest-secret');
 const MAX_QUOTA_KEYS = 10_000;
 const DODO_LIVE_API_BASE = 'https://live.dodopayments.com';
@@ -244,11 +257,55 @@ interface StoredSubscription {
   updatedAt: number;
 }
 
+export interface AiUsageLimits {
+  perMinute: number;
+  daily: number;
+  monthly: number;
+  videoScriptsMonthly: number;
+  globalDaily: number;
+}
+
+export interface AiQuotaSnapshot {
+  dailyUsed: number;
+  dailyLimit: number;
+  dailyRemaining: number;
+  monthlyUsed: number;
+  monthlyLimit: number;
+  monthlyRemaining: number;
+  videoScriptsUsed: number;
+  videoScriptsLimit: number;
+  videoScriptsRemaining: number;
+  perMinuteLimit: number;
+  dayKey: string;
+  monthKey: string;
+}
+
+type AiEndpointKind = 'general' | 'video_script';
+
+interface AiUsageRecord {
+  dayKey: string;
+  dayUsed: number;
+  monthKey: string;
+  monthUsed: number;
+  videoScriptsUsed: number;
+  updatedAt: number;
+}
+
+const DEFAULT_AI_LIMITS: AiUsageLimits = {
+  perMinute: AUTH_RATE_LIMIT,
+  daily: AI_DAILY_LIMIT,
+  monthly: AI_MONTHLY_LIMIT,
+  videoScriptsMonthly: AI_VIDEO_SCRIPT_MONTHLY_LIMIT,
+  globalDaily: AI_GLOBAL_DAILY_LIMIT,
+};
+
 const rateBuckets = new Map<string, number[]>();
 const guestUsageByKey = new Map<string, QuotaEntry>();
 const verifiedTokenCache = new Map<string, { user: VerifiedUser; expiresAt: number }>();
 const subscriptionByUid = new Map<string, StoredSubscription>();
 const dodoSyncThrottleByUid = new Map<string, number>();
+const aiUsageByUid = new Map<string, AiUsageRecord>();
+let globalAiDaily: { dayKey: string; used: number } = { dayKey: '', used: 0 };
 
 function loadGuestQuotaStore(): void {
   try {
@@ -306,6 +363,173 @@ function scheduleGuestQuotaFlush(): void {
 }
 
 loadGuestQuotaStore();
+
+function getUtcDayKey(nowMs = Date.now()): string {
+  return new Date(nowMs).toISOString().slice(0, 10);
+}
+
+function getUtcMonthKey(nowMs = Date.now()): string {
+  return new Date(nowMs).toISOString().slice(0, 7);
+}
+
+function secondsUntilNextUtcDay(nowMs = Date.now()): number {
+  const now = new Date(nowMs);
+  const next = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
+  return Math.max(60, Math.ceil((next - nowMs) / 1000));
+}
+
+function secondsUntilNextUtcMonth(nowMs = Date.now()): number {
+  const now = new Date(nowMs);
+  const next = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1);
+  return Math.max(60, Math.ceil((next - nowMs) / 1000));
+}
+
+function loadAiUsageStore(): void {
+  try {
+    if (!fs.existsSync(AI_USAGE_STORE_PATH)) return;
+    const raw = JSON.parse(fs.readFileSync(AI_USAGE_STORE_PATH, 'utf8')) as {
+      globalDaily?: { dayKey?: unknown; used?: unknown };
+      users?: Record<string, Partial<AiUsageRecord>>;
+    };
+    const today = getUtcDayKey();
+    const month = getUtcMonthKey();
+    if (
+      raw?.globalDaily &&
+      raw.globalDaily.dayKey === today &&
+      Number.isFinite(Number(raw.globalDaily.used))
+    ) {
+      globalAiDaily = { dayKey: today, used: Math.max(0, Math.floor(Number(raw.globalDaily.used))) };
+    }
+    if (raw?.users && typeof raw.users === 'object') {
+      for (const [uid, rec] of Object.entries(raw.users)) {
+        if (!uid || !rec || typeof rec !== 'object') continue;
+        const recDay = typeof rec.dayKey === 'string' ? rec.dayKey : '';
+        const recMonth = typeof rec.monthKey === 'string' ? rec.monthKey : '';
+        if (recMonth !== month && recDay !== today) continue;
+        aiUsageByUid.set(uid, {
+          dayKey: today,
+          dayUsed: recDay === today && Number.isFinite(Number(rec.dayUsed)) ? Math.max(0, Math.floor(Number(rec.dayUsed))) : 0,
+          monthKey: month,
+          monthUsed: recMonth === month && Number.isFinite(Number(rec.monthUsed)) ? Math.max(0, Math.floor(Number(rec.monthUsed))) : 0,
+          videoScriptsUsed:
+            recMonth === month && Number.isFinite(Number(rec.videoScriptsUsed))
+              ? Math.max(0, Math.floor(Number(rec.videoScriptsUsed)))
+              : 0,
+          updatedAt: typeof rec.updatedAt === 'number' && Number.isFinite(rec.updatedAt) ? rec.updatedAt : Date.now(),
+        });
+      }
+    }
+  } catch {
+    // ignore corrupted store and start fresh
+  }
+}
+
+let aiUsageSaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+function flushAiUsageStore(): void {
+  try {
+    if (aiUsageByUid.size > MAX_QUOTA_KEYS) {
+      const sorted = Array.from(aiUsageByUid.entries()).sort((a, b) => a[1].updatedAt - b[1].updatedAt);
+      const dropCount = aiUsageByUid.size - MAX_QUOTA_KEYS;
+      for (let i = 0; i < dropCount; i++) {
+        aiUsageByUid.delete(sorted[i][0]);
+      }
+    }
+    fs.mkdirSync(QUOTA_STORE_DIR, { recursive: true });
+    const payload = {
+      version: 1,
+      globalDaily: globalAiDaily,
+      users: Object.fromEntries(aiUsageByUid.entries()),
+    };
+    const tmpPath = `${AI_USAGE_STORE_PATH}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(payload), { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmpPath, AI_USAGE_STORE_PATH);
+  } catch {
+    // non-fatal; in-memory limits remain active
+  }
+}
+
+function scheduleAiUsageFlush(): void {
+  if (aiUsageSaveTimer) return;
+  aiUsageSaveTimer = setTimeout(() => {
+    aiUsageSaveTimer = null;
+    flushAiUsageStore();
+  }, 150);
+}
+
+function getNormalizedAiUsageRecord(uid: string, nowMs = Date.now()): AiUsageRecord {
+  const dayKey = getUtcDayKey(nowMs);
+  const monthKey = getUtcMonthKey(nowMs);
+  const existing = aiUsageByUid.get(uid);
+  if (!existing) {
+    return { dayKey, dayUsed: 0, monthKey, monthUsed: 0, videoScriptsUsed: 0, updatedAt: nowMs };
+  }
+  return {
+    dayKey,
+    dayUsed: existing.dayKey === dayKey ? existing.dayUsed : 0,
+    monthKey,
+    monthUsed: existing.monthKey === monthKey ? existing.monthUsed : 0,
+    videoScriptsUsed: existing.monthKey === monthKey ? existing.videoScriptsUsed : 0,
+    updatedAt: existing.updatedAt,
+  };
+}
+
+function getAiUsageSnapshot(uid: string, limits: AiUsageLimits = DEFAULT_AI_LIMITS): AiQuotaSnapshot {
+  const rec = getNormalizedAiUsageRecord(uid);
+  return {
+    dailyUsed: rec.dayUsed,
+    dailyLimit: limits.daily,
+    dailyRemaining: Math.max(0, limits.daily - rec.dayUsed),
+    monthlyUsed: rec.monthUsed,
+    monthlyLimit: limits.monthly,
+    monthlyRemaining: Math.max(0, limits.monthly - rec.monthUsed),
+    videoScriptsUsed: rec.videoScriptsUsed,
+    videoScriptsLimit: limits.videoScriptsMonthly,
+    videoScriptsRemaining: Math.max(0, limits.videoScriptsMonthly - rec.videoScriptsUsed),
+    perMinuteLimit: limits.perMinute,
+    dayKey: rec.dayKey,
+    monthKey: rec.monthKey,
+  };
+}
+
+function incrementAiUsage(uid: string, kind: AiEndpointKind, limits: AiUsageLimits = DEFAULT_AI_LIMITS): AiQuotaSnapshot {
+  const nowMs = Date.now();
+  const rec = getNormalizedAiUsageRecord(uid, nowMs);
+  rec.dayUsed += 1;
+  rec.monthUsed += 1;
+  if (kind === 'video_script') {
+    rec.videoScriptsUsed += 1;
+  }
+  rec.updatedAt = nowMs;
+  aiUsageByUid.set(uid, rec);
+
+  if (globalAiDaily.dayKey !== rec.dayKey) {
+    globalAiDaily = { dayKey: rec.dayKey, used: 1 };
+  } else {
+    globalAiDaily.used += 1;
+  }
+  scheduleAiUsageFlush();
+  return getAiUsageSnapshot(uid, limits);
+}
+
+interface PendingAiQuota {
+  committed: boolean;
+  commit: () => AiQuotaSnapshot;
+}
+
+function commitAiUsage(res: Response): AiQuotaSnapshot | null {
+  const pending = res.locals?.pendingAiQuota as PendingAiQuota | undefined;
+  if (!pending) return null;
+  const snapshot = pending.commit();
+  if (!res.headersSent) {
+    res.setHeader('X-LinkGuard-AI-Daily-Remaining', String(snapshot.dailyRemaining));
+    res.setHeader('X-LinkGuard-AI-Monthly-Remaining', String(snapshot.monthlyRemaining));
+    res.setHeader('X-LinkGuard-AI-Video-Remaining', String(snapshot.videoScriptsRemaining));
+  }
+  return snapshot;
+}
+
+loadAiUsageStore();
 
 function loadSubscriptionStore(): void {
   try {
@@ -915,7 +1139,8 @@ async function verifyFirebaseIdToken(idToken: string): Promise<string | null> {
 
 function createAiGuardMiddleware(
   verifyUserFn: (token: string) => Promise<VerifiedUser | null>,
-  hasActiveSubFn: (user: VerifiedUser) => Promise<boolean>
+  hasActiveSubFn: (user: VerifiedUser) => Promise<boolean>,
+  limits: AiUsageLimits = DEFAULT_AI_LIMITS
 ) {
   return async function aiGuardMiddleware(req: Request, res: Response, next: NextFunction): Promise<void> {
     const authHeader = req.headers.authorization;
@@ -936,10 +1161,13 @@ function createAiGuardMiddleware(
       return;
     }
 
-    const rl = checkRateLimit(`uid:${verifiedUser.uid}`, AUTH_RATE_LIMIT);
+    const rl = checkRateLimit(`uid:${verifiedUser.uid}`, limits.perMinute);
     if (!rl.allowed) {
       res.setHeader('Retry-After', String(rl.retryAfterSec));
-      res.status(429).json({ error: `Rate limit reached. Try again in ${rl.retryAfterSec}s.` });
+      res.status(429).json({
+        code: 'RATE_LIMITED',
+        error: `Too many AI requests right now (${limits.perMinute}/min limit). Try again in ${rl.retryAfterSec}s.`,
+      });
       return;
     }
 
@@ -952,6 +1180,73 @@ function createAiGuardMiddleware(
       return;
     }
 
+    const kind: AiEndpointKind = req.path.endsWith('/video-script') ? 'video_script' : 'general';
+    const dayKey = getUtcDayKey();
+    const globalUsed = globalAiDaily.dayKey === dayKey ? globalAiDaily.used : 0;
+    const snapshot = getAiUsageSnapshot(verifiedUser.uid, limits);
+
+    res.setHeader('X-LinkGuard-AI-Daily-Remaining', String(snapshot.dailyRemaining));
+    res.setHeader('X-LinkGuard-AI-Monthly-Remaining', String(snapshot.monthlyRemaining));
+    res.setHeader('X-LinkGuard-AI-Video-Remaining', String(snapshot.videoScriptsRemaining));
+
+    if (globalUsed >= limits.globalDaily) {
+      const retryAfterSec = secondsUntilNextUtcDay();
+      res.setHeader('Retry-After', String(retryAfterSec));
+      res.status(429).json({
+        code: 'AI_GLOBAL_LIMIT_REACHED',
+        error: 'AI service has reached its daily safety cap. Core URL, DOM, and download protection still works normally. Please try again tomorrow (UTC).',
+        aiQuota: snapshot,
+      });
+      return;
+    }
+
+    if (snapshot.dailyUsed >= limits.daily) {
+      const retryAfterSec = secondsUntilNextUtcDay();
+      res.setHeader('Retry-After', String(retryAfterSec));
+      res.status(429).json({
+        code: 'AI_QUOTA_EXCEEDED',
+        scope: 'daily',
+        error: `Daily AI limit reached (${snapshot.dailyLimit}/${snapshot.dailyLimit} calls today). Resets at midnight UTC. Core protection stays active.`,
+        aiQuota: snapshot,
+      });
+      return;
+    }
+
+    if (snapshot.monthlyUsed >= limits.monthly) {
+      const retryAfterSec = secondsUntilNextUtcMonth();
+      res.setHeader('Retry-After', String(retryAfterSec));
+      res.status(429).json({
+        code: 'AI_QUOTA_EXCEEDED',
+        scope: 'monthly',
+        error: `Monthly AI limit reached (${snapshot.monthlyLimit}/${snapshot.monthlyLimit} calls this month). Resets next month UTC. Core protection stays active.`,
+        aiQuota: snapshot,
+      });
+      return;
+    }
+
+    if (kind === 'video_script' && snapshot.videoScriptsUsed >= limits.videoScriptsMonthly) {
+      const retryAfterSec = secondsUntilNextUtcMonth();
+      res.setHeader('Retry-After', String(retryAfterSec));
+      res.status(429).json({
+        code: 'AI_QUOTA_EXCEEDED',
+        scope: 'video_script',
+        error: `Monthly promo script limit reached (${snapshot.videoScriptsLimit}/${snapshot.videoScriptsLimit} scripts this month). Other AI checks still remain available until your daily/monthly cap.`,
+        aiQuota: snapshot,
+      });
+      return;
+    }
+
+    const pending: PendingAiQuota = {
+      committed: false,
+      commit: () => {
+        if (!pending.committed) {
+          pending.committed = true;
+          return incrementAiUsage(verifiedUser.uid, kind, limits);
+        }
+        return getAiUsageSnapshot(verifiedUser.uid, limits);
+      },
+    };
+    res.locals.pendingAiQuota = pending;
     res.locals.verifiedUser = verifiedUser;
     next();
   };
@@ -1102,9 +1397,17 @@ export function createApiApp(options?: {
   verifyUser?: (token: string) => Promise<VerifiedUser | null>;
   hasActiveSubscription?: (uid: string, email?: string) => Promise<boolean>;
   isAiConfigured?: () => boolean;
+  aiLimits?: Partial<AiUsageLimits>;
 }) {
   const aiClient = options?.aiClient ?? ai;
   const checkAiConfigured = options?.isAiConfigured ?? hasApiKey;
+  const effectiveAiLimits: AiUsageLimits = {
+    perMinute: options?.aiLimits?.perMinute ?? DEFAULT_AI_LIMITS.perMinute,
+    daily: options?.aiLimits?.daily ?? DEFAULT_AI_LIMITS.daily,
+    monthly: options?.aiLimits?.monthly ?? DEFAULT_AI_LIMITS.monthly,
+    videoScriptsMonthly: options?.aiLimits?.videoScriptsMonthly ?? DEFAULT_AI_LIMITS.videoScriptsMonthly,
+    globalDaily: options?.aiLimits?.globalDaily ?? DEFAULT_AI_LIMITS.globalDaily,
+  };
   const app = express();
 
   // Dodo Payments webhook (Standard Webhooks) MUST receive raw unmodified bytes for HMAC-SHA256 verification
@@ -1242,7 +1545,11 @@ export function createApiApp(options?: {
     return isSubscriptionRecordActive(synced);
   };
 
-  const aiGuardMiddleware = createAiGuardMiddleware(verifyUserBearer, hasActiveSubscriptionFn);
+  const aiGuardMiddleware = createAiGuardMiddleware(
+    verifyUserBearer,
+    hasActiveSubscriptionFn,
+    effectiveAiLimits
+  );
 
   // Issue a short-lived signed extension session token (strictly requires a real Firebase ID token)
   app.post('/api/billing/extension-token', async (req: Request, res: Response) => {
@@ -1306,6 +1613,13 @@ export function createApiApp(options?: {
         yearly: { available: Boolean(cfg.productYearly), label: 'Yearly', interval: 'yearly' },
       },
       subscription: toSubscriptionSnapshot(record),
+      aiLimits: {
+        dailyLimit: effectiveAiLimits.daily,
+        monthlyLimit: effectiveAiLimits.monthly,
+        videoScriptsLimit: effectiveAiLimits.videoScriptsMonthly,
+        perMinuteLimit: effectiveAiLimits.perMinute,
+      },
+      aiQuota: verifiedUser ? getAiUsageSnapshot(verifiedUser.uid, effectiveAiLimits) : null,
     });
   });
 
@@ -1687,7 +2001,7 @@ export function createApiApp(options?: {
           'You are LinkGuard AI, a calm, friendly, expert cybersecurity advisor for everyday users. Analyze the provided link scan signals accurately without inventing facts not supported by the signals. Keep every field concise, plain-English, and immediately actionable.',
         input: prompt,
         store: false,
-        generation_config: { thinking_level: 'low' },
+        generation_config: { thinking_level: 'low', max_output_tokens: 450 },
         response_format: {
           type: 'text',
           mime_type: 'application/json',
@@ -1745,6 +2059,7 @@ export function createApiApp(options?: {
 
       const parsed = JSON.parse(rawText);
       commitGuestQuota(res);
+      commitAiUsage(res);
       res.json(parsed);
     } catch (err) {
       const { status, message } = extractErrorMessage(err);
@@ -1759,7 +2074,7 @@ export function createApiApp(options?: {
       return;
     }
 
-    const message = clampString(req.body?.message, 4500);
+    const message = clampString(req.body?.message, 3000);
     if (message.length < 6) {
       res.status(400).json({ error: 'Paste at least a short message or link snippet to inspect.' });
       return;
@@ -1772,7 +2087,7 @@ export function createApiApp(options?: {
           'You are LinkGuard AI, a scam and social-engineering detector protecting users from phishing SMS, WhatsApp texts, fake emails, delivery scams, KYC lures, crypto wallet swaps, and ClickFix prompts. Analyze the pasted message carefully. Flag exact deceptive phrases as redFlags. Be calm and practical.',
         input: `Analyze this suspicious message:\n"""\n${message}\n"""`,
         store: false,
-        generation_config: { thinking_level: 'low' },
+        generation_config: { thinking_level: 'low', max_output_tokens: 550 },
         response_format: {
           type: 'text',
           mime_type: 'application/json',
@@ -1819,6 +2134,7 @@ export function createApiApp(options?: {
 
       const parsed = JSON.parse(rawText);
       commitGuestQuota(res);
+      commitAiUsage(res);
       res.json(parsed);
     } catch (err) {
       const { status, message: errMsg } = extractErrorMessage(err);
@@ -1887,7 +2203,7 @@ export function createApiApp(options?: {
           'You are an expert short-form video scriptwriter specializing in crisp 15-second TikTok and YouTube Shorts product demos. Use simple, everyday English with zero jargon, high curiosity hooks, and visual prompts ready for AI video tools like Google Vids and Veo.',
         input: prompt,
         store: false,
-        generation_config: { thinking_level: 'low' },
+        generation_config: { thinking_level: 'low', max_output_tokens: 1100 },
         response_format: {
           type: 'text',
           mime_type: 'application/json',
@@ -1946,6 +2262,7 @@ export function createApiApp(options?: {
 
       const parsed = JSON.parse(rawText);
       commitGuestQuota(res);
+      commitAiUsage(res);
       res.json(parsed);
     } catch (err) {
       const { status, message: errMsg } = extractErrorMessage(err);
@@ -1961,7 +2278,7 @@ export function createApiApp(options?: {
     }
 
     const question = clampString(req.body?.question, 600);
-    const context = clampString(req.body?.context, 2400);
+    const context = clampString(req.body?.context, 1800);
     if (!question) {
       res.status(400).json({ error: 'Enter a question for LinkGuard AI.' });
       return;
@@ -1982,7 +2299,7 @@ export function createApiApp(options?: {
         system_instruction:
           'You are LinkGuard AI, a calm, concise personal web-security copilot. Answer the user directly in 2 to 4 crisp sentences (or short bullets when helpful). Never use scary jargon. Ground your advice in the provided live scan context.',
         input: context ? `Current Tab Scan Context:\n${context}\n\nUser Question: ${question}` : question,
-        generation_config: { thinking_level: 'low' },
+        generation_config: { thinking_level: 'low', max_output_tokens: 380 },
         stream: true,
         store: false,
       });
@@ -1995,6 +2312,10 @@ export function createApiApp(options?: {
             const remaining = commitGuestQuota(res);
             if (remaining !== null) {
               writeEvent({ type: 'quota', remaining });
+            }
+            const aiQuota = commitAiUsage(res);
+            if (aiQuota) {
+              writeEvent({ type: 'ai_quota', aiQuota });
             }
           }
           writeEvent({ type: 'delta', text: event.delta.text });
@@ -2022,6 +2343,8 @@ export function resetQuotaStateForTests(): void {
   verifiedTokenCache.clear();
   subscriptionByUid.clear();
   dodoSyncThrottleByUid.clear();
+  aiUsageByUid.clear();
+  globalAiDaily = { dayKey: '', used: 0 };
 }
 
 async function startServer() {

@@ -9,6 +9,7 @@ import {
   saveCustomMessageTemplates,
 } from '../engine/customLibrary';
 import { requestAiMessageScan } from '../engine/aiClient';
+import { useAuth } from '../context/AuthContext';
 import { PixelAccentStrip, PixelScore } from './PixelAssets';
 import { QrCodeScanner } from './QrCodeScanner';
 import { PromoScriptGenerator } from './PromoScriptGenerator';
@@ -32,6 +33,7 @@ export function MessageScanner({
   onQrScanComplete,
   templatesVersion = 0,
 }: MessageScannerProps = {}) {
+  const { aiQuota } = useAuth();
   const [scanMode, setScanMode] = useState<'message' | 'qr' | 'promo'>('message');
   const [templates, setTemplates] = useState<MessageTemplate[]>([]);
   const [message, setMessage] = useState('');
@@ -209,8 +211,10 @@ export function MessageScanner({
             <Sparkles className="w-4 h-4" />
             AI Scam &amp; Message Inspector
           </div>
-          <span className="font-mono text-[10px] uppercase text-slate-500">
-            SMS · Email · DM · ClickFix
+          <span className="font-mono text-[10px] uppercase text-slate-500 tabular-nums">
+            {aiQuota
+              ? `${aiQuota.dailyRemaining}/${aiQuota.dailyLimit} today · ${aiQuota.monthlyRemaining}/${aiQuota.monthlyLimit} mo`
+              : 'SMS · Email · DM · ClickFix'}
           </span>
         </div>
 

@@ -441,4 +441,116 @@ describe('Server Quota, AI Subscription Paywall & Dodo Webhook Safeguards', () =
       assert.equal(checkoutAttempt.status, 401);
     });
   });
+
+  it('enforces daily, promo-script, and global AI usage limits, skips charging failures, and caps max_output_tokens', async () => {
+    let shouldFail = false;
+    const seenMaxOutputTokens: Array<number | undefined> = [];
+    const app = createApiApp({
+      isAiConfigured: () => true,
+      verifyUser: async (token) => {
+        if (token === 'pro-u1') return { uid: 'limit-u1', email: 'u1@example.com' };
+        if (token === 'pro-u2') return { uid: 'limit-u2', email: 'u2@example.com' };
+        return null;
+      },
+      hasActiveSubscription: async () => true,
+      aiLimits: {
+        perMinute: 20,
+        daily: 2,
+        monthly: 10,
+        videoScriptsMonthly: 1,
+        globalDaily: 3,
+      },
+      aiClient: {
+        interactions: {
+          create: async (params: any) => {
+            seenMaxOutputTokens.push(params?.generation_config?.max_output_tokens);
+            if (shouldFail) {
+              throw new Error('Upstream transient failure');
+            }
+            return {
+              output_text: JSON.stringify({
+                riskScore: 10,
+                verdict: 'likely_safe',
+                headline: 'Looks safe',
+                summary: 'No scam tactics found.',
+                tacticsDetected: [],
+                redFlags: [],
+                safeNextStep: 'Proceed carefully.',
+              }),
+            };
+          },
+        },
+      } as any,
+    });
+
+    await withServer(app, async (baseUrl) => {
+      // Failed call must NOT burn user quota
+      shouldFail = true;
+      const failedRes = await sendJson(`${baseUrl}/api/ai/scan-message`, {
+        headers: { Authorization: 'Bearer pro-u1' },
+        body: { message: 'Testing failed AI call does not consume quota' },
+      });
+      assert.equal(failedRes.status, 500);
+      assert.equal(seenMaxOutputTokens[0], 550);
+
+      const statusAfterFail = await sendJson(`${baseUrl}/api/billing/status`, {
+        method: 'GET',
+        headers: { Authorization: 'Bearer pro-u1' },
+      });
+      assert.equal(statusAfterFail.status, 200);
+      assert.equal(statusAfterFail.json.aiQuota.dailyUsed, 0);
+      assert.equal(statusAfterFail.json.aiQuota.dailyRemaining, 2);
+
+      // 1st successful call: promo script uses 1/1 video script quota and 1/2 daily quota
+      shouldFail = false;
+      const script1 = await sendJson(`${baseUrl}/api/ai/video-script`, {
+        headers: { Authorization: 'Bearer pro-u1' },
+        body: { platform: 'tiktok' },
+      });
+      assert.equal(script1.status, 200);
+      assert.equal(script1.headers.get('x-linkguard-ai-daily-remaining'), '1');
+      assert.equal(script1.headers.get('x-linkguard-ai-video-remaining'), '0');
+      assert.equal(seenMaxOutputTokens[1], 1100);
+
+      // 2nd promo script hits video_script sub-limit while daily quota still has 1 left
+      const script2 = await sendJson(`${baseUrl}/api/ai/video-script`, {
+        headers: { Authorization: 'Bearer pro-u1' },
+        body: { platform: 'youtube_shorts' },
+      });
+      assert.equal(script2.status, 429);
+      assert.equal(script2.json.code, 'AI_QUOTA_EXCEEDED');
+      assert.equal(script2.json.scope, 'video_script');
+
+      // Regular AI scan still succeeds using remaining 1/2 daily quota
+      const scan2 = await sendJson(`${baseUrl}/api/ai/scan-message`, {
+        headers: { Authorization: 'Bearer pro-u1' },
+        body: { message: 'Second valid message scan for daily quota test' },
+      });
+      assert.equal(scan2.status, 200);
+      assert.equal(scan2.headers.get('x-linkguard-ai-daily-remaining'), '0');
+
+      // 3rd call for u1 hits daily cap
+      const scan3 = await sendJson(`${baseUrl}/api/ai/scan-message`, {
+        headers: { Authorization: 'Bearer pro-u1' },
+        body: { message: 'Should be blocked by daily limit' },
+      });
+      assert.equal(scan3.status, 429);
+      assert.equal(scan3.json.code, 'AI_QUOTA_EXCEEDED');
+      assert.equal(scan3.json.scope, 'daily');
+
+      // u2 gets 1 call (global total becomes 3/3), then next call hits global safety cap
+      const u2Call1 = await sendJson(`${baseUrl}/api/ai/scan-message`, {
+        headers: { Authorization: 'Bearer pro-u2' },
+        body: { message: 'User two first scan uses last global slot' },
+      });
+      assert.equal(u2Call1.status, 200);
+
+      const u2Call2 = await sendJson(`${baseUrl}/api/ai/scan-message`, {
+        headers: { Authorization: 'Bearer pro-u2' },
+        body: { message: 'Should be blocked by global daily circuit breaker' },
+      });
+      assert.equal(u2Call2.status, 429);
+      assert.equal(u2Call2.json.code, 'AI_GLOBAL_LIMIT_REACHED');
+    });
+  });
 });

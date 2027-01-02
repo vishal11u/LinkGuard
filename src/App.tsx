@@ -142,6 +142,7 @@ export default function App() {
     remainingFreeUses,
     freeLimit,
     hasProAccess,
+    aiQuota,
     openPaywall,
     refreshBillingStatus,
     openLoginModal,
@@ -1819,6 +1820,7 @@ export default function App() {
                   remainingFreeUses,
                   freeLimit,
                   hasProAccess,
+                  aiQuota,
                   signingIn,
                   signingOut,
                   syncing: cloudLoading,
@@ -1863,9 +1865,9 @@ export default function App() {
               <MessageScanner
                 settings={settings}
                 templatesVersion={templatesVersion}
-                onBeforeScan={() => requireQuota('run unlimited AI message checks', 'ai_message')}
+                onBeforeScan={() => requireQuota('run AI message checks', 'ai_message')}
                 onBeforePromoScript={() =>
-                  requireQuota('generate unlimited AI promo scripts', 'ai_video_script')
+                  requireQuota('generate AI promo scripts', 'ai_video_script')
                 }
                 onScanComplete={handleMessageScanSaved}
                 onInspectUrl={(url) => {

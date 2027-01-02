@@ -15,6 +15,7 @@ import {
   PromoTone,
 } from '../types/ai';
 import { requestAiPromoScript } from '../engine/aiClient';
+import { useAuth } from '../context/AuthContext';
 import { PixelAccentStrip } from './PixelAssets';
 
 interface PromoScriptGeneratorProps {
@@ -79,6 +80,7 @@ function formatFullScript(result: AiPromoScriptResult): string {
 }
 
 export function PromoScriptGenerator({ onBeforeGenerate }: PromoScriptGeneratorProps) {
+  const { aiQuota } = useAuth();
   const [platform, setPlatform] = useState<PromoPlatform>('both');
   const [tone, setTone] = useState<PromoTone>('punchy');
   const [focus, setFocus] = useState<PromoFocus>('three_layers');
@@ -131,7 +133,11 @@ export function PromoScriptGenerator({ onBeforeGenerate }: PromoScriptGeneratorP
               <Clapperboard className="w-4 h-4" />
               15s Promo Script Studio
             </div>
-            <span className="font-mono text-[10px] uppercase text-slate-500">9:16 Vertical</span>
+            <span className="font-mono text-[10px] uppercase text-slate-500 tabular-nums">
+              {aiQuota
+                ? `${aiQuota.videoScriptsRemaining}/${aiQuota.videoScriptsLimit} scripts left`
+                : '9:16 Vertical'}
+            </span>
           </div>
 
           <div className="p-5 space-y-4">

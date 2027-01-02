@@ -21,6 +21,7 @@ export function SubscriptionModal() {
     signingIn,
     billingStatus,
     billingLoading,
+    aiQuota,
     hasProAccess,
     paywallOpen,
     paywallReason,
@@ -50,6 +51,12 @@ export function SubscriptionModal() {
       ? billingStatus?.plans?.yearly?.available ?? false
       : billingStatus?.plans?.monthly?.available ?? false;
 
+  const limits = billingStatus?.aiLimits ?? {
+    dailyLimit: 25,
+    monthlyLimit: 250,
+    videoScriptsLimit: 25,
+    perMinuteLimit: 10,
+  };
   const effectiveInterval = planAvailable ? interval : otherPlanAvailable ? otherInterval : interval;
   const formattedPeriodEnd = sub?.currentPeriodEnd
     ? new Date(sub.currentPeriodEnd).toLocaleDateString(undefined, {
@@ -149,31 +156,79 @@ export function SubscriptionModal() {
 
           {/* Active Subscription Banner */}
           {hasProAccess && sub && (
-            <div className="border border-emerald-400 dark:border-emerald-500/50 bg-emerald-50/80 dark:bg-emerald-950/30 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="space-y-0.5 text-xs">
-                <div className="font-bold text-emerald-900 dark:text-emerald-200 flex items-center gap-1.5">
-                  <ShieldCheck className="w-4 h-4" />
-                  LinkGuard Pro ({sub.interval === 'yearly' ? 'Yearly' : 'Monthly'}) ·{' '}
-                  {sub.status === 'trialing' ? 'Trial Active' : 'Active'}
+            <div className="border border-emerald-400 dark:border-emerald-500/50 bg-emerald-50/80 dark:bg-emerald-950/30 p-3.5 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-0.5 text-xs">
+                  <div className="font-bold text-emerald-900 dark:text-emerald-200 flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4" />
+                    LinkGuard Pro ({sub.interval === 'yearly' ? 'Yearly' : 'Monthly'}) ·{' '}
+                    {sub.status === 'trialing' ? 'Trial Active' : 'Active'}
+                  </div>
+                  {formattedPeriodEnd && (
+                    <p className="text-emerald-800/90 dark:text-emerald-300/90 font-mono text-[11px]">
+                      {sub.cancelAtPeriodEnd
+                        ? `Ends on ${formattedPeriodEnd}`
+                        : `Renews on ${formattedPeriodEnd}`}
+                    </p>
+                  )}
                 </div>
-                {formattedPeriodEnd && (
-                  <p className="text-emerald-800/90 dark:text-emerald-300/90 font-mono text-[11px]">
-                    {sub.cancelAtPeriodEnd
-                      ? `Ends on ${formattedPeriodEnd}`
-                      : `Renews on ${formattedPeriodEnd}`}
-                  </p>
+                {sub.hasCustomerPortal && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={handleManageBilling}
+                    className="lg-pressable inline-flex items-center justify-center gap-1.5 border border-emerald-600 bg-white dark:bg-slate-900 px-3 py-2 font-mono text-[11px] font-bold uppercase text-emerald-800 dark:text-emerald-200 hover:bg-emerald-600 hover:text-white disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
+                  >
+                    {busyAction === 'portal' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CreditCard className="w-3.5 h-3.5" />}
+                    {busyAction === 'portal' ? 'Opening portal...' : 'Manage Billing'}
+                  </button>
                 )}
               </div>
-              {sub.hasCustomerPortal && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={handleManageBilling}
-                  className="lg-pressable inline-flex items-center justify-center gap-1.5 border border-emerald-600 bg-white dark:bg-slate-900 px-3 py-2 font-mono text-[11px] font-bold uppercase text-emerald-800 dark:text-emerald-200 hover:bg-emerald-600 hover:text-white disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
-                >
-                  {busyAction === 'portal' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CreditCard className="w-3.5 h-3.5" />}
-                  {busyAction === 'portal' ? 'Opening portal...' : 'Manage Billing'}
-                </button>
+
+              {aiQuota && (
+                <div className="border-t border-emerald-300/70 dark:border-emerald-500/30 pt-2.5 grid sm:grid-cols-3 gap-2.5 font-mono text-[10px]">
+                  {[
+                    {
+                      label: 'Today',
+                      used: aiQuota.dailyUsed,
+                      limit: aiQuota.dailyLimit,
+                      remaining: aiQuota.dailyRemaining,
+                    },
+                    {
+                      label: 'This Month',
+                      used: aiQuota.monthlyUsed,
+                      limit: aiQuota.monthlyLimit,
+                      remaining: aiQuota.monthlyRemaining,
+                    },
+                    {
+                      label: 'Promo Scripts / mo',
+                      used: aiQuota.videoScriptsUsed,
+                      limit: aiQuota.videoScriptsLimit,
+                      remaining: aiQuota.videoScriptsRemaining,
+                    },
+                  ].map((item) => {
+                    const pct = Math.min(100, Math.round((item.used / Math.max(1, item.limit)) * 100));
+                    const nearCap = pct >= 80;
+                    return (
+                      <div key={item.label} className="space-y-1">
+                        <div className="flex items-center justify-between text-emerald-950 dark:text-emerald-100 tabular-nums">
+                          <span className="uppercase opacity-75">{item.label}</span>
+                          <span className="font-bold">
+                            {item.remaining}/{item.limit} left
+                          </span>
+                        </div>
+                        <div className="h-1.5 w-full bg-emerald-200/80 dark:bg-emerald-900/60 overflow-hidden">
+                          <div
+                            className={`h-full transition-[width] duration-300 ${
+                              nearCap ? 'bg-amber-500' : 'bg-emerald-600 dark:bg-emerald-400'
+                            }`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               )}
             </div>
           )}
@@ -249,10 +304,10 @@ export function SubscriptionModal() {
               </div>
               <ul className="space-y-2 text-xs text-slate-800 dark:text-slate-200">
                 {[
+                  `Up to ${limits.dailyLimit} AI calls/day · ${limits.monthlyLimit}/month`,
                   'AI Site Security Briefs with brand impersonation checks',
                   'AI Scam & Phishing Message Inspector (SMS, WhatsApp, Email)',
-                  'Streaming AI Safety Advisor inside popup & web app',
-                  'AI 15-second Promo Video Script Generator',
+                  `Streaming AI Advisor & ${limits.videoScriptsLimit} promo scripts/month`,
                 ].map((item) => (
                   <li key={item} className="flex items-start gap-2">
                     <Sparkles className="w-3.5 h-3.5 text-indigo-600 dark:text-sky-400 shrink-0 mt-0.5" />
@@ -260,6 +315,9 @@ export function SubscriptionModal() {
                   </li>
                 ))}
               </ul>
+              <p className="text-[10px] font-mono text-indigo-900/75 dark:text-sky-200/75 pt-1 border-t border-indigo-200/80 dark:border-sky-400/25">
+                Fair-use cap: {limits.perMinuteLimit}/min burst · resets daily/monthly (UTC)
+              </p>
             </div>
           </div>
 

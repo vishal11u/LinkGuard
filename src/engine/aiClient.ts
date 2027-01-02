@@ -9,6 +9,7 @@ import {
 import { RiskAssessment } from '../types/linkguard';
 import { buildDeviceHeaders, emitQuotaUpdated } from './deviceId';
 import { emitSubscriptionRequired } from './billingClient';
+import { AI_QUOTA_UPDATED_EVENT, AiQuotaUpdatedDetail } from '../types/billing';
 import { getStoredExtensionToken } from './extensionAuth';
 
 export const API_BASE_STORAGE_KEY = 'lg_api_base_url';
@@ -171,16 +172,44 @@ async function buildAiHeaders(): Promise<Record<string, string>> {
   return headers;
 }
 
+function emitAiQuotaUpdated(detail: AiQuotaUpdatedDetail): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent<AiQuotaUpdatedDetail>(AI_QUOTA_UPDATED_EVENT, { detail }));
+}
+
 function syncQuotaHeader(res: Response): void {
   const raw = res.headers.get('X-LinkGuard-Guest-Remaining');
-  if (raw === null || raw === '') return;
-  const remaining = parseInt(raw, 10);
-  if (Number.isFinite(remaining) && remaining >= 0) {
-    emitQuotaUpdated({ remaining, exceeded: false });
+  if (raw !== null && raw !== '') {
+    const remaining = parseInt(raw, 10);
+    if (Number.isFinite(remaining) && remaining >= 0) {
+      emitQuotaUpdated({ remaining, exceeded: false });
+    }
+  }
+  const dailyRaw = res.headers.get('X-LinkGuard-AI-Daily-Remaining');
+  const monthlyRaw = res.headers.get('X-LinkGuard-AI-Monthly-Remaining');
+  const videoRaw = res.headers.get('X-LinkGuard-AI-Video-Remaining');
+  const dailyRemaining = dailyRaw !== null && dailyRaw !== '' ? parseInt(dailyRaw, 10) : NaN;
+  const monthlyRemaining = monthlyRaw !== null && monthlyRaw !== '' ? parseInt(monthlyRaw, 10) : NaN;
+  const videoScriptsRemaining = videoRaw !== null && videoRaw !== '' ? parseInt(videoRaw, 10) : NaN;
+  if (
+    Number.isFinite(dailyRemaining) ||
+    Number.isFinite(monthlyRemaining) ||
+    Number.isFinite(videoScriptsRemaining)
+  ) {
+    emitAiQuotaUpdated({
+      dailyRemaining: Number.isFinite(dailyRemaining) ? Math.max(0, dailyRemaining) : undefined,
+      monthlyRemaining: Number.isFinite(monthlyRemaining) ? Math.max(0, monthlyRemaining) : undefined,
+      videoScriptsRemaining: Number.isFinite(videoScriptsRemaining)
+        ? Math.max(0, videoScriptsRemaining)
+        : undefined,
+    });
   }
 }
 
 function handleQuotaError(res: Response, data: any): void {
+  if (data?.aiQuota && typeof data.aiQuota === 'object') {
+    emitAiQuotaUpdated({ aiQuota: data.aiQuota });
+  }
   if (data?.code === 'SUBSCRIPTION_REQUIRED') {
     emitSubscriptionRequired({
       code: 'SUBSCRIPTION_REQUIRED',
@@ -359,6 +388,8 @@ export async function streamAiAdvisorAnswer(
       const event = JSON.parse(jsonStr);
       if (event.type === 'quota' && typeof event.remaining === 'number') {
         emitQuotaUpdated({ remaining: Math.max(0, event.remaining), exceeded: false });
+      } else if (event.type === 'ai_quota' && event.aiQuota) {
+        emitAiQuotaUpdated({ aiQuota: event.aiQuota });
       } else if (event.type === 'delta' && typeof event.text === 'string') {
         onDelta(event.text);
       } else if (event.type === 'error') {
